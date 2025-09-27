@@ -1,0 +1,254 @@
+import argparse
+import os
+from typing import Dict, Any, List
+
+import yaml
+
+# Import step implementations
+from data_utils.crop_black_borders import run as step_crop
+from data_utils.deduplicate_frames import run as step_dedup
+from data_utils.extract_frames import run as step_extract
+from data_utils.generate_binary_masks import run as step_bin
+from data_utils.generate_tags_csv import run as step_tags_csv
+from data_utils.split_train_val_test import run as step_split
+from data_utils.crop_using_masks import run as step_maskcrop
+
+
+def load_config(cfg_path: str) -> Dict[str, Any]:
+    with open(cfg_path, "r") as f:
+        return yaml.safe_load(f)
+
+def resolve_placeholders(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    # recursively replace {data_root} and {work_root} occurrences
+    def repl(v):
+        if isinstance(v, str):
+            # Only replace the two known placeholders; leave any other braces alone
+            v = v.replace("{data_root}", cfg["data_root"])
+            v = v.replace("{work_root}", cfg["work_root"])
+            return v
+        elif isinstance(v, list):
+            return [repl(x) for x in v]
+        elif isinstance(v, dict):
+            return {k: repl(val) for k, val in v.items()}
+        else:
+            return v
+    return repl(cfg)
+
+def case_dir(cfg, case_id):
+    return os.path.join(cfg["work_root"], cfg["run_id"], case_id)
+
+def ensure_dir(path):
+    os.makedirs(path, exist_ok=True)
+
+def nonempty(path):
+    return os.path.isdir(path) and any(os.scandir(path))
+
+def guard_overwrite(cfg, out_dir):
+    if cfg.get("allow_overwrite", False):
+        return
+    if nonempty(out_dir):
+        raise RuntimeError(f"Refusing to overwrite non-empty output dir: {out_dir}. Set allow_overwrite: true or pass --force.")
+
+def print_dry(cfg, msg):
+    if cfg.get("dry_run", False):
+        print(f"[DRY-RUN] {msg}")
+
+def list_cases(cfg, only: List[str] = None):
+    all_cases = [c["case_id"] for c in cfg["cases"]]
+    return [c for c in all_cases if (only is None or c in only)]
+
+def step_paths(cfg, case_id):
+    base = case_dir(cfg, case_id)
+    return {
+        "base": base,
+        "frames_raw": os.path.join(base, "frames_raw"),
+        "frames_dedup": os.path.join(base, "frames_dedup"),
+        "frames_cropped": os.path.join(base, "frames_cropped"),
+        "masks_multiclass": os.path.join(base, "masks_multiclass"),
+        "masks_multiclass_crop": os.path.join(base, "masks_multiclass_crop"),
+        "masks_binary": os.path.join(base, "masks_binary"),
+        "supervisely_export": os.path.join(base, "supervisely_export"),
+        "metadata": os.path.join(base, "metadata"),
+    }
+
+def run_extract(cfg, cases_sel):
+    for c in cfg["cases"]:
+        if c["case_id"] not in cases_sel: continue
+        paths = step_paths(cfg, c["case_id"])
+        ensure_dir(paths["frames_raw"])
+        guard_overwrite(cfg, paths["frames_raw"])
+        print(f">> [extract] {c['case_id']} -> {paths['frames_raw']}")
+        if not cfg.get("dry_run", False):
+            step_extract(
+                input_video=c["video_path"],
+                out_dir=paths["frames_raw"],
+                fps=float(c.get("fps", cfg["extract"]["fps"])),
+                qscale=int(cfg["extract"]["qscale"]),
+                pattern=cfg["extract"]["filename_pattern"],
+                start=cfg["extract"].get("start"),
+                end=cfg["extract"].get("end"),
+                meta_path=os.path.join(paths["metadata"], "extract.json"),
+                allow_overwrite=cfg.get("allow_overwrite", False)
+            )
+
+def run_dedup(cfg, cases_sel):
+    for c in cfg["cases"]:
+        if c["case_id"] not in cases_sel: continue
+        paths = step_paths(cfg, c["case_id"])
+        ensure_dir(paths["frames_dedup"])
+        guard_overwrite(cfg, paths["frames_dedup"])
+        print(f">> [dedup] {c['case_id']} {paths['frames_raw']} -> {paths['frames_dedup']}")
+        if not cfg.get("dry_run", False):
+            step_dedup(
+                in_dir=paths["frames_raw"],
+                out_dir=paths["frames_dedup"],
+                use_ssim=cfg["dedup"]["use_ssim"],
+                ssim_threshold=float(cfg["dedup"]["ssim_threshold"]),
+                blur_filter=cfg["dedup"]["blur_filter"],
+                laplacian_var_min=float(cfg["dedup"]["laplacian_var_min"]),
+                meta_path=os.path.join(paths["metadata"], "dedup.json"),
+                allow_overwrite=cfg.get("allow_overwrite", False)
+            )
+
+def run_tags(cfg, cases_sel):
+    for c in cfg["cases"]:
+        if c["case_id"] not in cases_sel:
+            continue
+        paths = step_paths(cfg, c["case_id"])
+        # Input: supervisely_export/ann/*.json
+        ann_dir = os.path.join(paths["base"], "supervisely_export", "ann")
+        out_csv = os.path.join(paths["metadata"], "tags.csv")
+        os.makedirs(paths["metadata"], exist_ok=True)
+        print(f">> [tags] {c['case_id']} {ann_dir} -> {out_csv}")
+        if not cfg.get("dry_run", False):
+            # Optional custom classes can be read from cfg["tags"]["class_flags"] if you add it
+            step_tags_csv(
+                case_root=paths["base"],
+                out_csv=out_csv,
+            )
+
+def run_crop(cfg, cases_sel):
+    for c in cfg["cases"]:
+        if c["case_id"] not in cases_sel: continue
+        paths = step_paths(cfg, c["case_id"])
+        ensure_dir(paths["frames_cropped"])
+        guard_overwrite(cfg, paths["frames_cropped"])
+        print(f">> [crop] {c['case_id']} {paths['frames_dedup']} -> {paths['frames_cropped']}")
+        if not cfg.get("dry_run", False):
+            step_crop(
+                in_dir=paths["frames_dedup"],
+                out_dir=paths["frames_cropped"],
+                method=cfg["crop"]["method"],
+                roi_margin_px=int(cfg["crop"]["roi_margin_px"]),
+                sample_stride=int(cfg["crop"]["sample_stride"]),
+                per_video_fixed_roi=bool(cfg["crop"]["per_video_fixed_roi"]),
+                meta_path=os.path.join(paths["metadata"], "crop.json"),
+                allow_overwrite=cfg.get("allow_overwrite", False)
+            )
+
+def run_maskcrop(cfg, cases_sel):
+    for c in cfg["cases"]:
+        if c["case_id"] not in cases_sel: continue
+        p = step_paths(cfg, c["case_id"])
+
+        in_masks = p["masks_multiclass"]    # Supervisely masks live here
+
+        os.makedirs(p["metadata"], exist_ok=True)
+        print(f">> [maskcrop] {c['case_id']} using {in_masks}")
+        if not cfg.get("dry_run", False):
+            step_maskcrop(
+                in_color_dir=p["frames_dedup"],  # or frames_cropped
+                in_mask_dir=p["masks_multiclass"],  # or masks_binary
+                out_color_dir=os.path.join(p["base"], "frames_maskcrop"),
+                out_mask_dir=os.path.join(p["base"], "masks_multiclass_crop"),
+                per_video_fixed_roi=cfg["maskcrop"]["per_video_fixed_roi"],
+                sample_stride=cfg["maskcrop"]["sample_stride"],
+                margin=cfg["maskcrop"]["margin_px"],
+                min_size=tuple(cfg["maskcrop"]["min_size"]),
+                margin_frac=cfg["maskcrop"]["margin_frac"],
+                dilate_kernel=cfg["maskcrop"]["dilate_kernel"],
+                use_color_union=cfg["maskcrop"]["use_color_union"],
+                retina_v_thresh=cfg["maskcrop"]["retina_v_thresh"],
+                retina_rgb_thresh=cfg["maskcrop"]["retina_rgb_thresh"],
+                meta_path=os.path.join(p["metadata"], "maskcrop.json"),
+                per_frame_meta_path=os.path.join(p["metadata"], "maskcrop_per_frame.json"),
+                allow_overwrite=cfg.get("maskcrop", {}).get("allow_overwrite", False),
+                debug_overlays=True,
+            )
+
+
+def run_bin(cfg, cases_sel):
+    for c in cfg["cases"]:
+        if c["case_id"] not in cases_sel: continue
+        paths = step_paths(cfg, c["case_id"])
+        ensure_dir(paths["masks_binary"])
+        guard_overwrite(cfg, paths["masks_binary"])
+        if cfg.get("crop_using_masks", False):
+            multiclass_dir = paths['masks_multiclass_crop']
+        else:
+            multiclass_dir = paths['masks_multiclass']
+        print(f">> [binmask] {c['case_id']} {multiclass_dir} -> {paths['masks_binary']}")
+        if not cfg.get("dry_run", False):
+            step_bin(
+                in_dir=multiclass_dir,
+                out_dir=paths["masks_binary"],
+                meta_path=os.path.join(paths["metadata"], "binary_masks.json"),
+                allow_overwrite=cfg.get("maskcrop", {}).get("allow_overwrite", False)
+            )
+
+
+def run_split(cfg):
+    base = os.path.join(cfg["work_root"], cfg["run_id"])
+    print(f">> [split] writing train/val/test to {base}/splits")
+    if not cfg.get("dry_run", False):
+        step_split(
+            run_root=base,
+            splits_cfg=cfg["splits"],
+        )
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Retinal segmentation preprocessing pipeline")
+    ap.add_argument("--config", default="config.yaml", help="Path to config.yaml")
+    ap.add_argument("--cmd", choices=["extract", "dedup", "crop",  "maskcrop", "binmask", "split", "tags", "all"], required=True)
+    ap.add_argument("--case", action="append", help="Process only these case_id(s). Can repeat.")
+    ap.add_argument("--run_id", default=None, help="Override run_id")
+    ap.add_argument("--work_root", default=None, help="Override work_root")
+    ap.add_argument("--data_root", default=None, help="Override data_root")
+    ap.add_argument("--force", action="store_true", help="Allow overwrite of non-empty output dirs")
+    ap.add_argument("--dry_run", action="store_true", help="Print actions only")
+    args = ap.parse_args()
+
+    cfg = load_config(args.config)
+    if args.work_root: cfg["work_root"] = args.work_root
+    if args.data_root: cfg["data_root"] = args.data_root
+    if args.run_id:    cfg["run_id"]    = args.run_id
+    if args.force:     cfg["allow_overwrite"] = True
+    if args.dry_run:   cfg["dry_run"] = True
+
+    cfg = resolve_placeholders(cfg)
+
+    cases_sel = list_cases(cfg, only=args.case)
+    if not cases_sel:
+        cases_sel = list_cases(cfg, only=None)
+
+    if args.cmd in ("extract","all"):
+        run_extract(cfg, cases_sel)
+    if args.cmd in ("dedup","all"):
+        run_dedup(cfg, cases_sel)
+    if args.cmd in ("crop","all"):
+        run_crop(cfg, cases_sel)
+
+    # binmask and maskcrop depends on manual Supervisely export into masks_multiclass/
+    if args.cmd in ("maskcrop","all"):
+        run_maskcrop(cfg, cases_sel)
+    if args.cmd in ("binmask","all"):
+        run_bin(cfg, cases_sel)
+
+    if args.cmd in ("tags", "all"):
+        run_tags(cfg, cases_sel)
+    if args.cmd in ("split","all"):
+        run_split(cfg)
+
+if __name__ == "__main__":
+    main()

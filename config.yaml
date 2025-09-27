@@ -1,0 +1,87 @@
+# === Storage roots ===
+# Read-only location where source videos or previously prepared data live.
+#data_root: "/CHANGE/ME/retinal_segmentation_data"
+data_root: "/Users/saurav1/Desktop/VIP"
+
+# Safe working area for this run (local disk by default).
+#work_root: "/CHANGE/ME/work/retinal_segmentation_runs"
+work_root: "/Users/saurav1/python/masters/arizona/2nd/fall/retinal_segmentation/work_dir"
+
+# Optional final sync target (e.g., your Google Drive shared folder). Empty string disables sync.
+final_sync_root: ""
+
+# Safety and reproducibility
+allow_overwrite: true
+dry_run: false
+run_id: "run1_2025-09-25"
+crop_using_masks: true
+
+# Cases/videos to process
+cases:
+  - case_id: "case1"
+    video_path: "{data_root}/raw_videos/Epiretinal_Membrane_Peel_Edited_Dr_Kozak.mp4"
+    fps: 1
+
+# Frame extraction settings
+extract:
+  qscale: 1
+  filename_pattern: "frame_%06d.jpg"
+  start: null
+  end: null
+  fps: 1
+
+# De-duplication & blur filtering
+dedup:
+  use_ssim: true
+  ssim_threshold: 0.98
+  blur_filter: true
+  laplacian_var_min: 20.0
+
+# Cropping (removing black borders) directly on color images pre-annotation
+crop:
+  method: "largest_component"   # or "hough_circle"
+  roi_margin_px: 24
+  sample_stride: 10
+  per_video_fixed_roi: true
+
+# Cropping (removing black borders) after annotation driven by masks
+maskcrop:
+  # --- Mode and sampling ----------------------------------------
+  per_video_fixed_roi: true      # use one generous union bbox per case if possible
+  sample_stride: 1               # sample every 2nd mask when estimating ROI
+
+  # --- Bounding-box safety margins ------------------------------
+  min_size: [768, 768]           # enforce at least this WxH crop even if mask is tiny
+  margin_px: 120                 # extra pixels on each side beyond the detected bbox
+  # when false margin_frac: 0.15              # +8% of width/height on each side (scales with image)
+  margin_frac: 0.08              # +8% of width/height on each side (scales with image)
+
+  # --- Morphology for merging small fragments -------------------
+  dilate_kernel: 31              # diameter of ellipse for dilation (larger = safer union)
+
+  # --- Color-based retina union (optional but recommended) ------
+  use_color_union: false          # combine mask bbox with non-black retina bbox, prefer true with per_video_fixed_roi = false
+  retina_v_thresh: 18            # V-channel threshold for non-black detection
+  retina_rgb_thresh: 18          # RGB min-channel threshold for non-black detection
+
+  # --- Output & overwrite policy --------------------------------
+  allow_overwrite: true         # set true to auto-clear old crops if re-running
+
+tags:
+#  class_flags: ["membrane", "forceps", "light tool"]
+
+# Train prep (reference only; used by training scripts, not this pipeline)
+train_prep:
+  target_size: [512, 512]
+  do_augment: true
+  augment:
+    rotate_deg: 15
+    hflip: true
+    brightness: 0.1
+    contrast: 0.1
+
+# Split by case (avoid leakage)
+splits:
+  train: ["case1"]
+  val: []
+  test: []
