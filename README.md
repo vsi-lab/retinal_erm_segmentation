@@ -44,7 +44,6 @@ code/
   case1/
     frames_raw/                    # Raw color Images captued from video using ffmpeg
     frames_dedup/                  # Deuplicated and de-blurred images
-    frames_cropped/                # Cropped color images (if done prior to annotations)
     frames_maskcrop/               # Cropped color images if cropping done using masks
     supervisely_export/            # raw Supervisely export (provenance)
       meta.json
@@ -206,7 +205,7 @@ DATA_ROOT = '/content/drive/MyDrive/retinal_segmentation_data'
 - **FFmpeg fps sampling** – ffmpeg docs  
 - **Blur filter** – variance of Laplacian (Pech-Pacheco et al., ICPR 2000)  
 - **Dedup** – SSIM (Wang et al., TIP 2004; `skimage.metrics.structural_similarity`)  
-- **Black-border crop** – HSV threshold + connected components (OpenCV)  
+- **Black-border crop** – Use of binary masks to determine regions of interest and compute bounding rectangles (OpenCV)  
 - **Binary masks** – class collapse (standard in semantic segmentation)
 
 ---
