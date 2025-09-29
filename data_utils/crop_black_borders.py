@@ -1,4 +1,3 @@
-# data_utils/crop_black_borders.py
 import argparse, os, json
 from datetime import datetime
 from pathlib import Path
@@ -25,7 +24,6 @@ Crop black borders:
 
 """
 
-# Tunables (can move to config later)
 DEFAULT_BLACK_V = 18  # HSV V threshold (0-255)
 DEFAULT_BLACK_RGB = 18  # min(R,G,B) threshold
 MIN_NONBLACK_FRACTION = 0.02  # ignore tiny specks
@@ -183,6 +181,8 @@ def run(in_dir: str,
     * Cropping is done with OpenCV (HSV threshold + connected components)
       for robust detection of non-black retinal areas.
     """
+    print("THIS API IS DEPRECATED")
+
     prepare_output_dir(out_dir, allow_overwrite, step_name="crop")
 
     bbox = None

@@ -19,7 +19,7 @@ code/
 ├─ data_utils/
 │  ├─ extract_frames.py            # ffmpeg wrapper (+ metadata)
 │  ├─ deduplicate_frames.py        # deduplicate and blur filtering
-│  ├─ crop_black_borders.py        # Crop the black borders in color images : fixed-ROI 
+│  ├─ crop_using_masks.py          # Crop the black borders in color images & masks 
 │  ├─ generate_binary_masks.py     # collapse multiclass → binary
 │  └─ split_train_val_test.py      # case-based split lists
 ├─ models/                         # model architectures (expand here later)

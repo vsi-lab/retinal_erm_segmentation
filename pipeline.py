@@ -236,8 +236,8 @@ def main():
         run_extract(cfg, cases_sel)
     if args.cmd in ("dedup","all"):
         run_dedup(cfg, cases_sel)
-    if args.cmd in ("crop","all"):
-        run_crop(cfg, cases_sel)
+    # if args.cmd in ("crop","all"):
+    #     run_crop(cfg, cases_sel)
 
     # binmask and maskcrop depends on manual Supervisely export into masks_multiclass/
     if args.cmd in ("maskcrop","all"):
