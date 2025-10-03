@@ -64,6 +64,7 @@ def step_paths(cfg, case_id):
         "frames_raw": os.path.join(base, "frames_raw"),
         "frames_dedup": os.path.join(base, "frames_dedup"),
         "frames_cropped": os.path.join(base, "frames_cropped"),
+        "frames_maskcrop": os.path.join(base, "frames_maskcrop"),
         "masks_multiclass": os.path.join(base, "masks_multiclass"),
         "masks_multiclass_crop": os.path.join(base, "masks_multiclass_crop"),
         "masks_binary": os.path.join(base, "masks_binary"),
@@ -164,16 +165,10 @@ def run_maskcrop(cfg, cases_sel):
                 per_video_fixed_roi=cfg["maskcrop"]["per_video_fixed_roi"],
                 sample_stride=cfg["maskcrop"]["sample_stride"],
                 margin=cfg["maskcrop"]["margin_px"],
-                min_size=tuple(cfg["maskcrop"]["min_size"]),
-                margin_frac=cfg["maskcrop"]["margin_frac"],
-                dilate_kernel=cfg["maskcrop"]["dilate_kernel"],
                 use_color_union=cfg["maskcrop"]["use_color_union"],
-                retina_v_thresh=cfg["maskcrop"]["retina_v_thresh"],
-                retina_rgb_thresh=cfg["maskcrop"]["retina_rgb_thresh"],
                 meta_path=os.path.join(p["metadata"], "maskcrop.json"),
                 per_frame_meta_path=os.path.join(p["metadata"], "maskcrop_per_frame.json"),
                 allow_overwrite=cfg.get("maskcrop", {}).get("allow_overwrite", False),
-                debug_overlays=True,
             )
 
 
@@ -207,16 +202,60 @@ def run_split(cfg):
         )
 
 
+def _pick_preview_source(case_root: str) -> str:
+    for name in ["frames_maskcrop", "frames_cropped", "frames_dedup", "frames_raw"]:
+        cand = os.path.join(case_root, name)
+        if os.path.isdir(cand) and any(os.scandir(cand)):
+            return cand
+    # fallback
+    return os.path.join(case_root, "frames_dedup")
+
+
+
+def run_previews(cfg, cases_sel):
+    if not cfg.get("previews").get("enabled", "False"):
+        print(">> [previews] skipping previews")
+        return
+    for c in cfg["cases"]:
+        if c["case_id"] not in cases_sel:
+            continue
+        paths = step_paths(cfg, c["case_id"])
+        case_root = paths["base"]
+
+        # choose best available frames folder (maskcrop > cropped > dedup > raw)
+        for cand in ["frames_maskcrop", "frames_cropped", "frames_dedup", "frames_raw"]:
+            in_dir = os.path.join(case_root, cand)
+            if os.path.isdir(in_dir) and any(os.scandir(in_dir)):
+                break
+        else:
+            print(f">> [previews] {c['case_id']} no frames found")
+            continue
+
+        out_dir = os.path.join(case_root, "annotator_previews")
+        ensure_dir(out_dir)
+
+        prv = cfg.get("previews", {})
+        include = prv.get("include")  # list of labels or None
+        print(f">> [previews] {c['case_id']} from {in_dir} -> {out_dir}")
+        if not cfg.get("dry_run", False):
+            from data_utils.annotator_previews import save_previews
+            save_previews(
+                in_dir=in_dir,
+                out_dir=out_dir,
+                allow_overwrite=cfg.get("allow_overwrite", False),
+                include=include,
+            )
+
 def main():
     ap = argparse.ArgumentParser(description="Retinal segmentation preprocessing pipeline")
     ap.add_argument("--config", default="config.yaml", help="Path to config.yaml")
-    ap.add_argument("--cmd", choices=["extract", "dedup", "crop",  "maskcrop", "binmask", "split", "tags", "all"], required=True)
+    ap.add_argument("--cmd", choices=["extract", "dedup", "crop", "maskcrop", "binmask", "split", "tags", "previews", "all"], required=True)
     ap.add_argument("--case", action="append", help="Process only these case_id(s). Can repeat.")
-    ap.add_argument("--run_id", default=None, help="Override run_id")
-    ap.add_argument("--work_root", default=None, help="Override work_root")
-    ap.add_argument("--data_root", default=None, help="Override data_root")
-    ap.add_argument("--force", action="store_true", help="Allow overwrite of non-empty output dirs")
-    ap.add_argument("--dry_run", action="store_true", help="Print actions only")
+    ap.add_argument("--run_id", default=None)
+    ap.add_argument("--work_root", default=None)
+    ap.add_argument("--data_root", default=None)
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--dry_run", action="store_true")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
@@ -225,12 +264,11 @@ def main():
     if args.run_id:    cfg["run_id"]    = args.run_id
     if args.force:     cfg["allow_overwrite"] = True
     if args.dry_run:   cfg["dry_run"] = True
-
     cfg = resolve_placeholders(cfg)
 
     cases_sel = list_cases(cfg, only=args.case)
     if not cases_sel:
-        cases_sel = list_cases(cfg, only=None)
+        cases_sel = list_cases(cfg)
 
     if args.cmd in ("extract","all"):
         run_extract(cfg, cases_sel)
@@ -244,11 +282,12 @@ def main():
         run_maskcrop(cfg, cases_sel)
     if args.cmd in ("binmask","all"):
         run_bin(cfg, cases_sel)
-
     if args.cmd in ("tags", "all"):
         run_tags(cfg, cases_sel)
     if args.cmd in ("split","all"):
         run_split(cfg)
+    if args.cmd in ("previews","all"):     # NEW
+        run_previews(cfg, cases_sel)
 
 if __name__ == "__main__":
     main()

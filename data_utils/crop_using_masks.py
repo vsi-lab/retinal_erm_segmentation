@@ -8,7 +8,7 @@ from tqdm import tqdm
 from data_utils.file_utils import prepare_output_dir
 
 """
-# PREFERRED Cropping : Crops driven by the SUpervise masks
+# PREFERRED Cropping : Crops driven by the Supervisely masks
 # 
 # This module crops retinal surgery frames to a region of interest using
 # binary masks exported from Supervisely. Foreground regions are merged
@@ -175,12 +175,12 @@ def run(
     per_video_fixed_roi: bool = True,
     sample_stride: int = 1,
     margin: int = 12,                 # passed to safe_bbox_from_mask as margin_px
-    min_size: tuple[int, int] | None = None,  # (W,H) passed to safe_bbox_from_mask
-    margin_frac: float | None = None,         # passed to safe_bbox_from_mask
-    dilate_kernel: int | None = None,         # passed to safe_bbox_from_mask
+    min_size: tuple[int, int] = (768, 768),  # (W,H) passed to safe_bbox_from_mask
+    margin_frac: float = 0.08,         # +8% of width/height on each side (scales with image)
+    dilate_kernel: int =31,          # diameter of ellipse for dilation (larger = safer union)
     use_color_union: bool = False,            # union with retina non-black bbox
-    retina_v_thresh: int = 18,
-    retina_rgb_thresh: int = 18,
+    retina_v_thresh: int = 18,                # V-channel threshold for non-black detection
+    retina_rgb_thresh: int = 18,              # RGB min-channel threshold for non-black detection
     meta_path: str | None = None,
     allow_overwrite: bool = False,
     debug_overlays: bool = True,              # write dbg_<name>.jpg to out_color_dir

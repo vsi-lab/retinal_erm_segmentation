@@ -8,6 +8,78 @@ The repo provides:
 - **Evaluation (to be extended)**: Dice/IoU, boundary F1, qualitative overlays.
 - **Reproducibility** via `config.yaml`, idempotent steps, and per-step metadata.
 
+
+
+## Literature Context & Novelty
+
+## Background
+Surgical video segmentation is an active research field, especially in **laparoscopic and robotic surgery** for tasks such as instrument tracking, tissue segmentation, and workflow recognition.  
+
+**Challenges:**
+- Dynamic lighting, reflections, and motion artifacts  
+- Occlusions by surgical instruments  
+- Subtle texture and contrast differences  
+- Limited availability of annotated datasets  
+
+Most established benchmarks focus on **laparoscopic abdominal surgery**, not on **retinal microsurgery**.
+
+---
+
+### Gaps in Current Research
+- **Pixel-level segmentation of subtle, transparent epiretinal membranes (ERM)** is **rarely addressed**.  
+- Ophthalmology datasets mainly focus on **fundus or OCT imaging**, not **surgical microscope videos**.  
+- Public surgical datasets (Cholec80, EndoVis challenges, CholecTrack20) do **not cover ERM/ILM peeling**.  
+
+---
+
+### What This Project Adds
+- First attempt (to our knowledge) at **ERM membrane segmentation in surgical videos**.  
+- Dataset structure includes:  
+  - **ERM/ILM masks**  
+  - **Peeled vs. unpeeled retinal zones**  
+  - **Surgical instruments**  
+  - **Phase-level tags** (injection, flap initiation, peeling, completion)  
+- Incorporates **image enhancement and channel-separation techniques** (CLAHE, unsharp masking, gamma correction, color-channel ratios) to improve membrane visibility.  
+- Provides an **end-to-end pipeline**: frame extraction → deduplication → preprocessing → annotation support → mask generation → training-ready datasets.  
+
+---
+
+### Novelty
+- Most surgical video segmentation research emphasizes abdominal/robotic surgeries; **ERM segmentation from retinal surgery video is largely unexplored**.  
+- Our pipeline establishes a **benchmark-style framework** for this underrepresented domain.  
+
+**Potential Impact:**
+- Quantitative evaluation of retinal surgery outcomes  
+- Workflow and phase recognition in ophthalmic surgery  
+- Clinical decision support and training for retinal surgeons  
+
+---
+
+### References
+
+#### References (Surgical Video Segmentation)
+1. Twinanda, A. P. et al. (2016). *EndoNet: A Deep Architecture for Recognition Tasks on Laparoscopic Videos*. IEEE TPAMI. [arXiv link](https://arxiv.org/abs/1602.03012)  
+2. Allan, M. et al. (2019). *2017 Robotic Instrument Segmentation Challenge*. [arXiv link](https://arxiv.org/abs/1902.06426)  
+3. Bodenstedt, S. et al. (2018). *Comparative evaluation of instrument segmentation methods in minimally invasive surgery*. IEEE TMI. [arXiv link](https://arxiv.org/abs/1805.02475)  
+4. Ayhan, M. et al. (2024). *Interpretable detection of epiretinal membrane from optical coherence tomography with deep neural networks*. [DOI link](https://doi.org/10.1038/s41598-024-57798-1)  
+5. Rogeria. et al. (2022). *Feature Tracking and Segmentation in Real Time via Deep Learning in Vitreoretinal Surgery: A Platform for Artificial Intelligence-Mediated Surgical Guidance*. [Pubmed Link](https://pubmed.ncbi.nlm.nih.gov/36241132/)  
+6. David. et al. (2025). *The Role of Artificial Intelligence in Epiretinal Membrane Care: A Scoping Review*. [Opthalmology Science Link](https://www.ophthalmologyscience.org/article/S2666-9145%2824%2900225-2/fulltext)  
+
+---
+
+#### References (Ophthalmology & Retinal Imaging)
+7. Chinedu. et al. (2023). *CholecTrack20: A Dataset for Multi-Class Multiple Tool Tracking in Laparoscopic Surgery*. [Arxiv Link](https://arxiv.org/html/2312.07352v1)  
+8. Charumathi. et al. (2020). *A deep learning algorithm to detect chronic kidney disease from retinal photographs in community-based populations*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/33328123/)
+9. Guanrong. et al. (2024). *Association of retinal age gap with chronic kidney disease and subsequent cardiovascular disease sequelae: a cross-sectional and longitudinal study from the UK Biobank*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/38989278/)
+10. Bjorn. et al. (2023). *Deep learning algorithms to detect diabetic kidney disease from retinal photographs in multiethnic populations with diabetes*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/37659103/)
+11. Youngmin. et al. (2025). *Diagnosis of Chronic Kidney Disease Using Retinal Imaging and Urine Dipstick Data: Multimodal Deep Learning Approach*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/39924305/)
+12. Yuhe. et al. (2024). *Performance of deep learning for detection of chronic kidney disease from retinal fundus photographs: A systematic review and meta-analysis*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/37671422/)
+13. Onur. et al. (2025). *Automated Detection of Retinal Detachment Using Deep Learning-Based Segmentation on Ocular Ultrasonography Images*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/40014336/)
+14. Murat. et al. (2024). *Interpretable detection of epiretinal membrane from optical coherence tomography with deep neural networks*. [Scientif Reports](https://www.nature.com/articles/s41598-024-57798-1)
+15. Ming. et al. (2024). *OphNet: A Large-Scale Video Benchmark for Ophthalmic Surgical Workflow Understanding*. [Arxiv Link ](https://arxiv.org/html/2406.07471v2)
+
+---
+
 ---
 
 ## Repository layout
@@ -53,6 +125,7 @@ code/
     masks_multiclass/              # copy of masks_machine/* for training
     masks_multiclass_crop/         # Cropped masks here (if cropping done  after annotations
     masks_binary/                  # derived by script (nonzero→255)
+    annotator_previews/            # Color mask image enhancement to aid annotators.  
     metadata/                      # per-step JSON logs
       tags_all_cases.csv           # CSV file with per image Tags, other metadata columns used during training.
   case2/
@@ -73,6 +146,9 @@ Why this structure?
 ## Quickstart
 
 ### 0) Install
+
+
+#### 1. Apps Install
 ```bash
 python -m venv vret
 source vret/bin/activate        # Windows: vret\Scripts\activate
@@ -80,6 +156,14 @@ pip install -r requirements.txt
 # Also install ffmpeg:
 #   macOS: brew install ffmpeg
 #   Windows: choco install ffmpeg
+```
+
+#### 2. Supervisely Setup
+[Supervisely](https://supervise.ly/) is a cloud platform that stores projects, templates, and datasets for collaborative work.  
+```
+Options:  
+- Use **Webcatalog app** to install Supervisely locally  
+- Or work directly on the **Supervisely web interface**
 ```
 
 ### 1) Configure paths – `config.yaml`
@@ -99,20 +183,52 @@ cd code
 python pipeline.py --config config.yaml --cmd extract --case case1
 python pipeline.py --config config.yaml --cmd dedup   --case case1
 
+
+# Generate annotator previews for case1
+python pipeline.py --config config.yaml --cmd previews --case case1
+
+
 # If prefer to crop color images prior to annotations. This may not produce best results.
 [//]: # (python pipeline.py --config config.yaml --cmd crop    --case case1)
 ```
 
 ### 3) Supervisely annotate
-Export into:
+
+#### Annotation Workflow
+1. Create a **new Supervisely project**  
+2. Define **label schema** under *Definitions* tab:
+   - **Classes**: Forceps, Light tool, Membrane  
+   - **Tags**: Surgery phase (initially only one; later extended to *dye injection, flap initiation, peeling, completion*)  
+3. Import dataset under *Data* tab  
+4. Start annotating using **polygons/masks**  
+
+---
+
+#### Annotation Guidelines
+
+- **Annotations intended**:  
+  - Instruments (two forceps/tools)  
+  - Epiretinal Membrane (ERM flap)  
+  - Surgical phase tags  
+
+- **Frame selection**: Only frames covering clinically relevant stages should be annotated:  
+  - Blue dye injection  
+  - Flap initiation  
+  - Peeling progress  
+  - Completion (clean macula)  
+
 ```
+Export into:
 {work_root}/{run_id}/case1/supervisely_export/
   meta.json
   obj_class_to_machine_color.json
   ann/*
   masks_machine/*
 ```
-Then:
+
+### 4) Preprocessing : 
+#### 4a) Marks cropping, binary masks, metadata file.
+
 ```bash
 # Prepare training masks
 # (copy/symlink masks_machine/* → masks_multiclass/)
@@ -130,7 +246,24 @@ python pipeline.py --config config.yaml --cmd tags --case case1
  it would write {work_root}/{run_id}/{case_id}/metadata/tags.csv
 ```
 
-### 4) Splits
+#### 4b) Image enhancement for annotators
+
+To aid annotators (not as direct model preprocessing), several image transformations are explored:  
+
+- **Contrast / Color Enhancements**: CLAHE, Gamma correction, Retinex  
+- **Edge / Texture Enhancements**: Unsharp masking, Gabor filters  
+- **Channel Separation**: R/B ratios, G/R ratios, PCA channel projections  
+- **Composite Views**: 2-channel (R+G, R+B) and pseudo-color composites  
+
+These are integrated in the pipeline’s `annotator_previews` step, allowing annotators to preview multiple transformations of each frame.
+```
+# Run below.
+python pipeline.py --config config.yaml --cmd previews --case case1
+    it would write {work_root}/{run_id}/{case_id}/annotator_previews/
+```
+
+
+### 5) Splits
 ```bash
 python pipeline.py --config ../config.yaml --cmd split
 ```
@@ -150,7 +283,7 @@ python pipeline.py --config ../config.yaml --cmd split
 - This metadata.csv file would have columns like 
   `image_name,phase,<other_tag_columns...>,membrane_present,forceps_present,light_tool_present,object_count`
 
-** Preprocessing (loader):**
+**Preprocessing (loader):**
 - Resize **on the fly** to `train_prep.target_size` from `config.yaml`.
 - Augment **train only**: flip, rotate ±15°, small scale/shift; photometric on image only.
 - Interpolation: **bilinear** for images, **nearest** for masks.

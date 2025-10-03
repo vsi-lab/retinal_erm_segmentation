@@ -49,23 +49,28 @@ maskcrop:
   # --- Mode and sampling ----------------------------------------
   per_video_fixed_roi: true      # use one generous union bbox per case if possible
   sample_stride: 1               # sample every 2nd mask when estimating ROI
-
   # --- Bounding-box safety margins ------------------------------
-  min_size: [768, 768]           # enforce at least this WxH crop even if mask is tiny
   margin_px: 120                 # extra pixels on each side beyond the detected bbox
-  # when false margin_frac: 0.15              # +8% of width/height on each side (scales with image)
-  margin_frac: 0.08              # +8% of width/height on each side (scales with image)
-
-  # --- Morphology for merging small fragments -------------------
-  dilate_kernel: 31              # diameter of ellipse for dilation (larger = safer union)
-
   # --- Color-based retina union (optional but recommended) ------
   use_color_union: false          # combine mask bbox with non-black retina bbox, prefer true with per_video_fixed_roi = false
-  retina_v_thresh: 18            # V-channel threshold for non-black detection
-  retina_rgb_thresh: 18          # RGB min-channel threshold for non-black detection
-
-  # --- Output & overwrite policy --------------------------------
   allow_overwrite: true         # set true to auto-clear old crops if re-running
+
+
+previews:
+  enabled: true
+  include:
+    - Original
+    - CLAHE
+    - Unsharp
+    - Gamma correct
+    - G-only
+    - B-only
+    - 2-Ch (R+B)
+    - PCA PC1
+#    - Gabor (bank)
+#    - R/B ratio
+#    - LAB-L
+#    - False-color (B)
 
 tags:
 #  class_flags: ["membrane", "forceps", "light tool"]
