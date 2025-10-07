@@ -104,8 +104,15 @@ code/
 │  └─ dataset_augment.py           # helpers (optional)
 ├─ docs/
 │  └─ Project_Notes.docs           # Running Project documentation
+├─ tests/
+│  ├── conftest.py
+│  └── test_config_and_cli.py
+│── .github/
+    └── workflows/
+        └── ci.yml
 ├─ requirements.txt
 └─ README.md
+
 ```
 
 ### Data layout (per **run** ➜ per **case**)
@@ -124,7 +131,9 @@ code/
     masks_multiclass/              # copy of masks_machine/* for training
     masks_multiclass_crop/         # Cropped masks here (if cropping done  after annotations
     masks_binary/                  # derived by script (nonzero→255)
-    annotator_previews/            # Color mask image enhancement to aid annotators.  
+    annotator_previews/            # Color mask image enhancement to aid annotators.
+    frames_resized                 # Resized color frames for training
+    masks_resized                  # Resized masks for training
     metadata/                      # per-step JSON logs
       tags_all_cases.csv           # CSV file with per image Tags, other metadata columns used during training.
   case2/
@@ -141,6 +150,10 @@ Why this structure?
 - `masks_binary/` is derived and can be regenerated.
 
 ---
+
+## Tests
+See [tests/README_tests.md](tests/README_tests.md) for detailed testing documentation.
+
 
 ## Quickstart
 

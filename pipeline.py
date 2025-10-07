@@ -12,7 +12,7 @@ from data_utils.generate_binary_masks import run as step_bin
 from data_utils.generate_tags_csv import run as step_tags_csv
 from data_utils.split_train_val_test import run as step_split
 from data_utils.crop_using_masks import run as step_maskcrop
-
+from data_utils.resize_pairs import run as step_resize
 
 def load_config(cfg_path: str) -> Dict[str, Any]:
     with open(cfg_path, "r") as f:
@@ -70,6 +70,8 @@ def step_paths(cfg, case_id):
         "masks_binary": os.path.join(base, "masks_binary"),
         "supervisely_export": os.path.join(base, "supervisely_export"),
         "metadata": os.path.join(base, "metadata"),
+        "frames_resized": os.path.join(base, "frames_resized"),
+        "masks_resized": os.path.join(base, "masks_resized"),
     }
 
 def run_extract(cfg, cases_sel):
@@ -223,7 +225,7 @@ def run_previews(cfg, cases_sel):
         case_root = paths["base"]
 
         # choose best available frames folder (maskcrop > cropped > dedup > raw)
-        for cand in ["frames_maskcrop", "frames_cropped", "frames_dedup", "frames_raw"]:
+        for cand in [ "frames_dedup", "frames_raw", "frames_maskcrop", "frames_cropped"]:
             in_dir = os.path.join(case_root, cand)
             if os.path.isdir(in_dir) and any(os.scandir(in_dir)):
                 break
@@ -246,10 +248,38 @@ def run_previews(cfg, cases_sel):
                 include=include,
             )
 
+def run_resize(cfg, cases_sel):
+    for c in cfg["cases"]:
+        if c["case_id"] not in cases_sel:
+            continue
+        p = step_paths(cfg, c["case_id"])
+        # choose source: after maskcrop so pairs align
+        src_img = p.get("frames_maskcrop", os.path.join(p["base"], "frames_maskcrop"))
+        src_mask = p.get("masks_multiclass_crop", os.path.join(p["base"], "masks_multiclass_crop"))
+
+        out_img = p["frames_resized"]
+        out_msk = p["masks_resized"]
+        os.makedirs(p["metadata"], exist_ok=True)
+
+        print(f">> [resize] {c['case_id']} {src_img} -> {out_img}  (masks -> {out_msk})")
+        if not cfg.get("dry_run", False):
+            step_resize(
+                in_color_dir=src_img,
+                in_mask_dir=src_mask,
+                out_color_dir=out_img,
+                out_mask_dir=out_msk,
+                target_size=cfg["resize"]["target_size"],
+                method=cfg["resize"]["method"],
+                pad_value_rgb=cfg["resize"]["pad_value_rgb"],
+                pad_value_mask=cfg["resize"]["pad_value_mask"],
+                meta_path=os.path.join(p["metadata"], "resize_pairs.json"),
+                allow_overwrite=cfg["resize"]["allow_overwrite"]
+            )
+
 def main():
     ap = argparse.ArgumentParser(description="Retinal segmentation preprocessing pipeline")
     ap.add_argument("--config", default="config.yaml", help="Path to config.yaml")
-    ap.add_argument("--cmd", choices=["extract", "dedup", "crop", "maskcrop", "binmask", "split", "tags", "previews", "all"], required=True)
+    ap.add_argument("--cmd", choices=["extract", "dedup", "crop", "maskcrop", "binmask", "resize", "split", "tags", "previews", "all"], required=True)
     ap.add_argument("--case", action="append", help="Process only these case_id(s). Can repeat.")
     ap.add_argument("--run_id", default=None)
     ap.add_argument("--work_root", default=None)
@@ -286,8 +316,10 @@ def main():
         run_tags(cfg, cases_sel)
     if args.cmd in ("split","all"):
         run_split(cfg)
-    if args.cmd in ("previews","all"):     # NEW
+    if args.cmd in ("previews","all"):
         run_previews(cfg, cases_sel)
+    if args.cmd in ("resize","all"):
+        run_resize(cfg, cases_sel)
 
 if __name__ == "__main__":
     main()

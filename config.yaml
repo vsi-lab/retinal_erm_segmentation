@@ -75,6 +75,16 @@ previews:
 tags:
 #  class_flags: ["membrane", "forceps", "light tool"]
 
+
+# resize before training.
+resize:
+  enabled: true
+  target_size: [512, 512]      # (H, W)
+  method: "letterbox"            # "letterbox" (default) or "center-crop"
+  pad_value_rgb: [0, 0, 0]       # padding for images if letterbox
+  pad_value_mask: 0              # padding for masks if letterbox
+  allow_overwrite: true
+
 # Train prep (reference only; used by training scripts, not this pipeline)
 train_prep:
   target_size: [512, 512]
