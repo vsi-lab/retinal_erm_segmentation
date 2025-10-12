@@ -1,13 +1,12 @@
 # tests/conftest.py
 import os
-import io
-import yaml
-import shutil
-import base64
+from pathlib import Path
+
+import cv2
 import numpy as np
 import pytest
-import cv2
-from pathlib import Path
+import yaml
+
 
 def _write_config(work_root: Path, run_id: str, data_root: Path) -> dict:
     cfg = {

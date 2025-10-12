@@ -1,7 +1,11 @@
 # data_utils/deduplicate_frames.py
-import argparse, os, json, shutil
+import argparse
+import json
+import os
+import shutil
 from datetime import datetime
 from pathlib import Path
+
 import cv2
 from skimage.metrics import structural_similarity
 from tqdm import tqdm
@@ -32,8 +36,9 @@ def iter_images(in_dir):
         if p.suffix.lower() in [".jpg",".jpeg",".png",".tif",".tiff"]:
             yield p
 
-def run(in_dir, out_dir, use_ssim=True, ssim_threshold=0.98, blur_filter=True, laplacian_var_min=30.0, meta_path=None, allow_overwrite=False):
-    prepare_output_dir(out_dir, allow_overwrite, step_name="dedup")
+def run(in_dir, out_dir, use_ssim=True, ssim_threshold=0.98, blur_filter=True, laplacian_var_min=30.0, meta_path=None,
+        allow_append_to_existing=False, allow_overwrite=False):
+    prepare_output_dir(out_dir, allow_overwrite, allow_append_to_existing, step_name="dedup")
 
     kept = 0; removed_dups = 0; removed_blur = 0
     prev_img_gray = None

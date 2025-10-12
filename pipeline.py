@@ -4,15 +4,20 @@ from typing import Dict, Any, List
 
 import yaml
 
-# Import step implementations
+from data_utils.annotator_previews import run_from_config as previews_run
+# Import step - Data Preprocessing
 from data_utils.crop_black_borders import run as step_crop
+from data_utils.crop_using_masks import run as step_maskcrop
 from data_utils.deduplicate_frames import run as step_dedup
 from data_utils.extract_frames import run as step_extract
 from data_utils.generate_binary_masks import run as step_bin
 from data_utils.generate_tags_csv import run as step_tags_csv
-from data_utils.split_train_val_test import run as step_split
-from data_utils.crop_using_masks import run as step_maskcrop
 from data_utils.resize_pairs import run as step_resize
+from data_utils.split_train_val_test import run as step_split
+from training.preview_training_augs import run as step_preview_augs
+# Training steps
+from training.train import run as step_train
+
 
 def load_config(cfg_path: str) -> Dict[str, Any]:
     with open(cfg_path, "r") as f:
@@ -47,6 +52,8 @@ def guard_overwrite(cfg, out_dir):
     if cfg.get("allow_overwrite", False):
         return
     if nonempty(out_dir):
+        if (cfg.get("allow_append_to_existing", False)):
+            return
         raise RuntimeError(f"Refusing to overwrite non-empty output dir: {out_dir}. Set allow_overwrite: true or pass --force.")
 
 def print_dry(cfg, msg):
@@ -91,7 +98,8 @@ def run_extract(cfg, cases_sel):
                 start=cfg["extract"].get("start"),
                 end=cfg["extract"].get("end"),
                 meta_path=os.path.join(paths["metadata"], "extract.json"),
-                allow_overwrite=cfg.get("allow_overwrite", False)
+                allow_overwrite=cfg.get("allow_overwrite", False),
+                allow_append_to_existing=cfg.get("allow_append_to_existing", False),
             )
 
 def run_dedup(cfg, cases_sel):
@@ -110,7 +118,9 @@ def run_dedup(cfg, cases_sel):
                 blur_filter=cfg["dedup"]["blur_filter"],
                 laplacian_var_min=float(cfg["dedup"]["laplacian_var_min"]),
                 meta_path=os.path.join(paths["metadata"], "dedup.json"),
-                allow_overwrite=cfg.get("allow_overwrite", False)
+                allow_overwrite=cfg.get("allow_overwrite", False),
+                allow_append_to_existing=cfg.get("allow_append_to_existing", False),
+
             )
 
 def run_tags(cfg, cases_sel):
@@ -146,7 +156,8 @@ def run_crop(cfg, cases_sel):
                 sample_stride=int(cfg["crop"]["sample_stride"]),
                 per_video_fixed_roi=bool(cfg["crop"]["per_video_fixed_roi"]),
                 meta_path=os.path.join(paths["metadata"], "crop.json"),
-                allow_overwrite=cfg.get("allow_overwrite", False)
+                allow_overwrite=cfg.get("allow_overwrite", False),
+                allow_append_to_existing = cfg.get("allow_append_to_existing", False),
             )
 
 def run_maskcrop(cfg, cases_sel):
@@ -171,6 +182,7 @@ def run_maskcrop(cfg, cases_sel):
                 meta_path=os.path.join(p["metadata"], "maskcrop.json"),
                 per_frame_meta_path=os.path.join(p["metadata"], "maskcrop_per_frame.json"),
                 allow_overwrite=cfg.get("maskcrop", {}).get("allow_overwrite", False),
+                allow_append_to_existing=cfg.get("maskcrop", {}).get("allow_append_to_existing", False),
             )
 
 
@@ -190,7 +202,8 @@ def run_bin(cfg, cases_sel):
                 in_dir=multiclass_dir,
                 out_dir=paths["masks_binary"],
                 meta_path=os.path.join(paths["metadata"], "binary_masks.json"),
-                allow_overwrite=cfg.get("maskcrop", {}).get("allow_overwrite", False)
+                allow_overwrite=cfg.get("binmask", {}).get("allow_overwrite", False),
+                allow_append_to_existing = cfg.get("binmask", {}).get("allow_append_to_existing", False)
             )
 
 
@@ -221,32 +234,10 @@ def run_previews(cfg, cases_sel):
     for c in cfg["cases"]:
         if c["case_id"] not in cases_sel:
             continue
-        paths = step_paths(cfg, c["case_id"])
-        case_root = paths["base"]
-
-        # choose best available frames folder (maskcrop > cropped > dedup > raw)
-        for cand in [ "frames_dedup", "frames_raw", "frames_maskcrop", "frames_cropped"]:
-            in_dir = os.path.join(case_root, cand)
-            if os.path.isdir(in_dir) and any(os.scandir(in_dir)):
-                break
-        else:
-            print(f">> [previews] {c['case_id']} no frames found")
-            continue
-
-        out_dir = os.path.join(case_root, "annotator_previews")
-        ensure_dir(out_dir)
-
-        prv = cfg.get("previews", {})
-        include = prv.get("include")  # list of labels or None
-        print(f">> [previews] {c['case_id']} from {in_dir} -> {out_dir}")
+        case_root = step_paths(cfg, c["case_id"])["base"]
+        print(f">> [previews] {c['case_id']} -> annotator_previews/")
         if not cfg.get("dry_run", False):
-            from data_utils.annotator_previews import save_previews
-            save_previews(
-                in_dir=in_dir,
-                out_dir=out_dir,
-                allow_overwrite=cfg.get("allow_overwrite", False),
-                include=include,
-            )
+            previews_run(case_root, cfg)
 
 def run_resize(cfg, cases_sel):
     for c in cfg["cases"]:
@@ -273,13 +264,26 @@ def run_resize(cfg, cases_sel):
                 pad_value_rgb=cfg["resize"]["pad_value_rgb"],
                 pad_value_mask=cfg["resize"]["pad_value_mask"],
                 meta_path=os.path.join(p["metadata"], "resize_pairs.json"),
-                allow_overwrite=cfg["resize"]["allow_overwrite"]
+                allow_overwrite=cfg["resize"]["allow_overwrite"],
+                allow_append_to_existing=cfg.get("resize", {}).get("allow_append_to_existing", False)
             )
+
+def run_training_previews(cfg, cases_sel):
+    print(">> [preview_augs]")
+    if not cfg.get("dry_run", False):
+        step_preview_augs(cfg, cases_sel, max_images_per_case=6)
+
+def run_train(cfg):
+    print(">> [train] starting…")
+    if not cfg.get("dry_run", False):
+        step_train(cfg)
+
+
 
 def main():
     ap = argparse.ArgumentParser(description="Retinal segmentation preprocessing pipeline")
     ap.add_argument("--config", default="config.yaml", help="Path to config.yaml")
-    ap.add_argument("--cmd", choices=["extract", "dedup", "crop", "maskcrop", "binmask", "resize", "split", "tags", "previews", "all"], required=True)
+    ap.add_argument("--cmd", choices=["extract", "dedup", "crop", "maskcrop", "binmask", "resize", "split", "tags", "previews","preview_augs","train","all"], required=True)
     ap.add_argument("--case", action="append", help="Process only these case_id(s). Can repeat.")
     ap.add_argument("--run_id", default=None)
     ap.add_argument("--work_root", default=None)
@@ -320,6 +324,10 @@ def main():
         run_previews(cfg, cases_sel)
     if args.cmd in ("resize","all"):
         run_resize(cfg, cases_sel)
+    if args.cmd == "preview_augs":
+        run_training_previews(cfg, cases_sel)
+    if args.cmd == "train":
+        run_train(cfg)
 
 if __name__ == "__main__":
     main()

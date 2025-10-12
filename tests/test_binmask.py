@@ -1,7 +1,11 @@
 # tests/test_binmask.py
 from pathlib import Path
-import cv2, numpy as np
+
+import cv2
+import numpy as np
+
 from data_utils.generate_binary_masks import run as binmask_run
+
 
 def test_generate_binary_masks(tmp_repo):
     cfg, case_id, p = tmp_repo

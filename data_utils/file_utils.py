@@ -1,7 +1,8 @@
 import os
 import shutil
 
-def prepare_output_dir(output_dir: str, allow_overwrite: bool = False, step_name: str = ""):
+def prepare_output_dir(output_dir: str, allow_overwrite: bool = False,
+                        allow_append_to_existing: bool = False, step_name: str = "", ):
     """
     Ensure output_dir is ready for writing.
 
@@ -25,6 +26,8 @@ def prepare_output_dir(output_dir: str, allow_overwrite: bool = False, step_name
             shutil.rmtree(output_dir)
             os.makedirs(output_dir, exist_ok=True)
         else:
+            if allow_append_to_existing:
+                return
             if os.listdir(output_dir):
                 raise RuntimeError(
                     f"{step_name or 'Step'}: Output directory {output_dir} is not empty.\n"

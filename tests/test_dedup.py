@@ -1,7 +1,9 @@
 # tests/test_dedup.py
-from pathlib import Path
-from data_utils.deduplicate_frames import run as dedup_run
 import os
+from pathlib import Path
+
+from data_utils.deduplicate_frames import run as dedup_run
+
 
 def test_dedup_smoke(tmp_repo):
     cfg, case_id, p = tmp_repo

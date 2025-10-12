@@ -1,6 +1,9 @@
-import argparse, os, json
+import argparse
+import json
+import os
 from datetime import datetime
 from pathlib import Path
+
 import cv2
 import numpy as np
 from tqdm import tqdm
@@ -119,7 +122,9 @@ def run(in_dir: str,
         sample_stride: int = 10,
         per_video_fixed_roi: bool = True,
         meta_path: str | None = None,
-        allow_overwrite: bool = False):
+        allow_overwrite: bool = False,
+        allow_append_to_existing=False
+        ):
     """
     Detect and crop black borders from retinal surgery frames.
 
@@ -183,7 +188,7 @@ def run(in_dir: str,
     """
     print("THIS API IS DEPRECATED")
 
-    prepare_output_dir(out_dir, allow_overwrite, step_name="crop")
+    prepare_output_dir(out_dir, allow_overwrite, allow_append_to_existing,step_name="crop")
 
     bbox = None
     kept = 0

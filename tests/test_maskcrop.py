@@ -1,7 +1,10 @@
 # tests/test_maskcrop.py
 from pathlib import Path
+
 import cv2
+
 from data_utils.crop_using_masks import run as maskcrop_run
+
 
 # tests/test_maskcrop.py
 def test_maskcrop_contract(tmp_repo):

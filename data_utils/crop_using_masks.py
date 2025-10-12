@@ -1,10 +1,13 @@
 # data_utils/crop_using_masks.py
-import os, json
-from pathlib import Path
+import json
+import os
 from datetime import datetime
+from pathlib import Path
+
 import cv2
 import numpy as np
 from tqdm import tqdm
+
 from data_utils.file_utils import prepare_output_dir
 
 """
@@ -184,7 +187,9 @@ def run(
     meta_path: str | None = None,
     allow_overwrite: bool = False,
     debug_overlays: bool = True,              # write dbg_<name>.jpg to out_color_dir
-    per_frame_meta_path: str | None = None    # write detailed per-frame JSON
+    per_frame_meta_path: str | None = None,    # write detailed per-frame JSON
+        allow_append_to_existing=False
+
 ):
     """
     Crop color + mask pairs using mask foreground (safer version with debug).
@@ -197,8 +202,8 @@ def run(
     - Per-frame JSON to `per_frame_meta_path` (if set)
     - Debug overlays (rectangles on color frames) if `debug_overlays=True`
     """
-    prepare_output_dir(out_color_dir, allow_overwrite, step_name="maskcrop_color")
-    prepare_output_dir(out_mask_dir,  allow_overwrite, step_name="maskcrop_mask")
+    prepare_output_dir(out_color_dir, allow_overwrite, allow_append_to_existing, step_name="maskcrop_color")
+    prepare_output_dir(out_mask_dir,  allow_overwrite, allow_append_to_existing, step_name="maskcrop_mask")
 
     color_paths = {p.name: p for p in Path(in_color_dir).glob("*")
                    if p.suffix.lower() in [".jpg", ".jpeg", ".png"]}

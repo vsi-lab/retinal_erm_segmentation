@@ -1,9 +1,3 @@
-import os
-
-import cv2
-import numpy as np
-from tqdm import tqdm
-
 from data_utils.file_utils import prepare_output_dir
 
 """
@@ -15,54 +9,61 @@ boost the cues that make the ERM flap and tools easier to see.
 
 Included techniques (ranked by practical usefulness for annotators):
 
-1) CLAHE (color-preserving)
-   - What: Local contrast enhancement limited to avoid noise blow-up.
-   - How: Convert BGR→LAB; apply CLAHE to L channel; merge back to BGR.
-   - Effect: Aim a strong separation of stained vs. unstained tissue; preserves color.
-   - OpenCV: cv2.createCLAHE; cvtColor LAB <-> BGR
-   - Refs: OpenCV hist/CLAHE docs; Pizer et al., 1987 (adaptive hist eq.)
+1) **CLAHE (color-preserving)**
+   - **What**: Local contrast enhancement with clipping to prevent noise blow-up.  
+   - **How**: Convert `BGR → LAB`; apply CLAHE to L (lightness) channel; merge back to BGR.  
+   - **Effect**: Improves separation of stained vs. unstained tissue; preserves global color balance.  
+   - **Implementation Reference**: `cv2.createCLAHE`, `cv2.cvtColor` (LAB ↔ BGR).  
+   - **Paper Reference**: Pizer et al., *Adaptive histogram equalization and its variations*, Computer Vision, Graphics, and Image Processing, 1987.  
 
-2) Unsharp Masking
+2) **Gamma Correction**
+   - **What**: Non-linear brightness adjustment.  
+   - **How**: Apply pixel-wise mapping `I_out = I_in^(1/γ)` after normalizing to [0,1].  
+   - **Effect**: Brightens faint regions or suppresses overexposed areas; useful to reveal subtle tissue.  
+   - **Implementation Reference**: NumPy elementwise power transform.  
+   - **Paper Reference**: Gonzalez & Woods, *Digital Image Processing*, 2002 (standard gamma correction).  
+
+3) **Channel Composites (R+B, Separation)**
+   - **What**: Combine or isolate selected color channels (e.g. R+B composite).  
+   - **How**: Extract chosen channels from BGR; merge into 3-channel image, zeros elsewhere.  
+   - **Effect**: Accentuates structures visible in specific channels (e.g. stained tissue in R or B).  
+   - **Implementation Reference**: `cv2.split`, `cv2.merge`.  
+   - **Paper Reference**: Same as above; common practice in biomedical preprocessing (see Otsu 1979 for channel thresholding context).  
+
+4) **Scharr Operator (Edge Extraction)**
+   - **What**: Gradient-based operator optimized for rotational symmetry.  
+   - **How**: Apply Scharr kernels in X and Y; magnitude = √(Gx² + Gy²).  
+   - **Effect**: Produces sharper, isotropic edges compared to Sobel; emphasizes fine boundaries.  
+   - **Implementation Reference**: `cv2.Scharr`, `cv2.magnitude`.  
+   - **Paper Reference**: Jaehne et al., *Handbook of Computer Vision and Applications*, 1999.  
+
+5) **Kirsch Operator (Edge Extraction)**
+   - **What**: Compass edge detector using 8 oriented kernels (N, NE, E, SE, S, SW, W, NW).  
+   - **How**: Convolve image with all 8 Kirsch kernels; take maximum response per pixel. Optionally map edges back to thin color overlays.  
+   - **Effect**: Strong directional edges; more sensitive to membrane boundaries and tools than Sobel/Scharr.  
+   - **Implementation Reference**: Custom kernel implementation (not in OpenCV). Example: [EternityCode/kirsch-edge-detector](https://github.com/EternityCode/kirsch-edge-detector).  
+   - **Paper Reference**: Kirsch, R. A., *Computer determination of the constituent structure of biological images*, Computers and Biomedical Research, 1971.  
+
+6) Unsharp Masking
    - What: Edge-accentuating sharpening (high-boost).
    - How: Gaussian blur then weighted sum (orig * 1.5 − blur * 0.5).
    - Effect: Crisper instrument tips and membrane folds/edges.
    - OpenCV: GaussianBlur, addWeighted
    - Refs: Bovik, Handbook of Image & Video Processing (2000)
 
-3) Gamma Correction
-   - What: Nonlinear brightness scaling.
-   - How: Per-channel LUT with γ≈1.5.
-   - Effect: Aims to lift dim/transparent membrane while compressing highlights.
-   - OpenCV: cv2.LUT
-   - Refs: Bankman, Handbook of Medical Image Processing (2009)
-
-4) Channel Separations / Ratios (G-only, B-only, 2-Ch R+B, R/B ratio)
-   - What: Simple spectral views to exploit dye/tissue color differences.
-   - How: Split/merge channels; robust ratio with eps + min-max norm.
-   - Effect: Emphasizes blue-dyed membrane vs. reddish retina; quick wins.
-   - OpenCV: split/merge, cv2.cvtColor (for grayscale→BGR expansion)
-   - Refs: OpenCV channel ops; Abràmoff et al., 2003 (retinal color analysis)
-
-5) LAB-L (Lightness only)
+7) LAB-L (Lightness only)
    - What: Illumination/contrast view without hue.
    - How: BGR→LAB; keep L channel; expand to 3-ch for tiling.
    - Effect: Highlights intensity boundaries (flaps/edges) without color bias.
    - OpenCV: cvtColor
 
-6) False-color (HSV)
+8) False-color (HSV)
    - What: Pseudo-coloring of a single channel (e.g., Blue) into HSV space.
    - How: Normalize channel→Value; fix Hue (~30°) & moderate Saturation.
    - Effect: Adds separable color contrast without hallucinating edges.
    - OpenCV: cvtColor HSV<->BGR
 
-7) Gabor Filter Bank (texture emphasis)
-   - What: Oriented band-pass filters to enhance streaks/striations.
-   - How: 21×21 kernels at 0°,45°,90°,135°; max-response; normalize.
-   - Effect: Accentuates oriented folds/texture in the membrane.
-   - OpenCV: getGaborKernel, filter2D
-   - Refs: Daugman, 1985 (Gabor in vision); texture analysis in medical imaging.
-
-8) PCA PC1 (unsupervised channel mixing)
+9) PCA PC1 (unsupervised channel mixing)
    - What: First principal component of RGB per frame.
    - How: OpenCV PCACompute/PCAProject; normalize result to 0..255.
    - Effect: Data-driven grayscale maximizing variance; sometimes separates dye vs. tissue.
@@ -87,299 +88,468 @@ Key OpenCV doc links
 - PCA                     : https://docs.opencv.org/4.x/d1/dee/classcv_1_1PCA.html
 """
 
+import os
+from glob import glob
+from typing import List, Tuple, Dict, Callable
 
-# ---------- helpers ----------
+import cv2
+import numpy as np
+from tqdm import tqdm
 
-def _ensure_bgr(img, target_shape=None):
-    """Return 3ch uint8 BGR, optionally resized to target_shape (H,W)."""
+# ---------------------------- utils -----------------------------------------
+
+def _label(img, text: str, pos=(10, 24), color=(0, 255, 0)):
+    """Draw label directly on the tile → no big blank header."""
+    if img is None:
+        return None
+    cv2.putText(img, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 2.0, color, 2, cv2.LINE_AA)
+    return img
+
+def _norm01(x: np.ndarray) -> np.ndarray:
+    x = x.astype(np.float32)
+    mn, mx = np.min(x), np.max(x)
+    if mx <= mn:
+        return np.zeros_like(x, dtype=np.float32)
+    return (x - mn) / (mx - mn)
+
+# ----------------------- transforms (color-preserving) -----------------------
+
+def t_original(img):
+    return img
+
+def t_clahe_color(img):
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    L, A, B = cv2.split(lab)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    L2 = clahe.apply(L)
+    out = cv2.cvtColor(cv2.merge([L2, A, B]), cv2.COLOR_LAB2BGR)
+    return out
+
+def t_unsharp(img, ksize=(9, 9), sigma=10.0, amount=1.5):
+    blur = cv2.GaussianBlur(img, ksize, sigma)
+    out = cv2.addWeighted(img, 1 + amount, blur, -amount, 0)
+    return out
+
+def t_gamma(img, gamma=1.25):
+    inv = 1.0 / float(max(gamma, 1e-6))
+    lut = (np.linspace(0, 1, 256) ** inv * 255.0).astype(np.uint8)
+    return cv2.LUT(img, lut)
+
+def t_twoch_rb(img):
+    # simple 2-channel composite (R+B emphasized)
+    b, g, r = cv2.split(img)
+    return cv2.merge([b, np.zeros_like(g), r])
+
+def t_g_only(img):
+    # preview only; keep 3-ch
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
+
+def t_b_only(img):
+    b = img[:, :, 0]
+    return cv2.cvtColor(b, cv2.COLOR_GRAY2BGR)
+
+def t_pca_pc1(img):
+    # RGB → first principal component (unsupervised channel mix), shown as gray 3-ch
+    X = img.reshape(-1, 3).astype(np.float32)
+    X -= X.mean(0, keepdims=True)
+    cov = X.T @ X / max(len(X) - 1, 1)
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    pc1 = eigvecs[:, np.argmax(eigvals)]  # (3,)
+    proj = X @ pc1
+    proj = _norm01(proj).reshape(img.shape[:2])
+    proj_u8 = (proj * 255).astype(np.uint8)
+    return cv2.cvtColor(proj_u8, cv2.COLOR_GRAY2BGR)
+
+# --------------------------- edge transforms ---------------------------------
+
+def _inside_mask(img_bgr):
+    """Mask away the dark border so normalization ignores it."""
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+    v   = hsv[...,2]
+    m   = cv2.threshold(v, 12, 255, cv2.THRESH_BINARY)[1]     # keep bright-ish
+    m   = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5,5), np.uint8))
+    m   = cv2.morphologyEx(m, cv2.MORPH_DILATE, np.ones((5,5), np.uint8))
+    return m
+
+def apply_scharr_mag(img_bgr):
+    """
+    Scharr edge magnitude with border suppression and percentile scaling.
+    Produces a 3-channel grayscale BGR image with good contrast.
+    """
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    gray = cv2.GaussianBlur(gray, (3,3), 0)                    # tame sensor noise
+
+    gx = cv2.Scharr(gray, cv2.CV_32F, 1, 0)
+    gy = cv2.Scharr(gray, cv2.CV_32F, 0, 1)
+    mag = cv2.magnitude(gx, gy)                                # float32
+
+    mask = _inside_mask(img_bgr).astype(bool)
+    if mask.any():
+        vals = mag[mask]
+        lo, hi = np.percentile(vals, [2, 98])                  # robust window
+        if hi > lo:
+            mag = (mag - lo) / (hi - lo)
+        else:
+            mag = mag / (hi + 1e-6)
+    else:
+        mag = mag / (mag.max() + 1e-6)
+
+    mag = np.clip(mag, 0, 1) ** 0.7                            # gentle gamma
+    mag_u8 = (mag * 255).astype(np.uint8)
+    return cv2.cvtColor(mag_u8, cv2.COLOR_GRAY2BGR)
+
+def apply_kirsch_color_thin(img,
+                            canny_lo=100, canny_hi=280,      # stricter edges
+                            edge_erode=1,                    # 0..2 → thinner edges
+                            sat=220,                         # color saturation on edges
+                            alpha=0.30,                      # how strong the overlay looks
+                            p_lo=10, p_hi=99.5):             # percentile norm inside retina
+    """
+    Colorized *thin* Kirsch edges overlaid on the original image.
+    Tweaks to stop interior fill:
+      - edges come only from Canny (strict thresholds)
+      - single-pixel thinning via erosion
+      - HSV V,S set to zero outside edges
+    """
+
+    H, W = img.shape[:2]
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    gray = cv2.bilateralFilter(gray, 7, 50, 7)                 # denoise but keep edges
+    gray = cv2.createCLAHE(2.0, (8,8)).apply(gray)
+
+    # mask of the circular retina to keep normalization stable
+    mask_ret = _detect_retina_mask(gray)
+
+    # --- Kirsch responses (for orientation & magnitude coloring) ---
+    K = [
+        np.array([[-3,-3, 5],[-3, 0, 5],[-3,-3, 5]], np.float32),
+        np.array([[-3, 5, 5],[-3, 0, 5],[-3,-3,-3]], np.float32),
+        np.array([[ 5, 5, 5],[-3, 0,-3],[-3,-3,-3]], np.float32),
+        np.array([[ 5, 5,-3],[ 5, 0,-3],[-3,-3,-3]], np.float32),
+        np.array([[ 5,-3,-3],[ 5, 0,-3],[ 5,-3,-3]], np.float32),
+        np.array([[-3,-3,-3],[ 5, 0,-3],[ 5, 5,-3]], np.float32),
+        np.array([[-3,-3,-3],[-3, 0,-3],[ 5, 5, 5]], np.float32),
+        np.array([[-3,-3,-3],[-3, 0, 5],[-3, 5, 5]], np.float32),
+    ]
+    f32  = gray.astype(np.float32)
+    resp = [np.abs(cv2.filter2D(f32, cv2.CV_32F, k)) for k in K]
+    resp = np.stack(resp, axis=-1)                   # (H,W,8)
+    mag  = resp.max(axis=-1)                         # Kirsch magnitude
+    dire = resp.argmax(axis=-1).astype(np.uint8)     # orientation 0..7
+
+    # normalize mag inside retina only (avoid dark ring dominating)
+    mag  = _norm_percentile(mag, mask_ret, p=(p_lo, p_hi))
+
+    # --- build a THIN binary edge mask (no interiors) ---
+    # use Canny to produce a 1px-ish ridge; restrict to retina
+    edges = cv2.Canny(gray, canny_lo, canny_hi)
+    edges = cv2.bitwise_and(edges, edges, mask=mask_ret)
+
+    if edge_erode > 0:
+        k = cv2.getStructuringElement(cv2.MORPH_RECT, (edge_erode*2+1, edge_erode*2+1))
+        # erode to *thin*, not to grow
+        edges = cv2.erode(edges, k, iterations=1)
+
+    # keep only top magnitudes along edges (optional refinement)
+    # this trims weak, wide edge bands:
+    mag_thresh = np.percentile(mag[edges > 0], 90) if np.any(edges) else 255
+    edges = np.where((edges > 0) & (mag >= mag_thresh), 255, 0).astype(np.uint8)
+
+    # --- color only the edge pixels ---
+    hue_lut = (np.array([0, 20, 40, 70, 100, 130, 150, 170]) % 180).astype(np.uint8)
+    hue = hue_lut[dire]
+    val = mag.astype(np.uint8)
+
+    # zero hue/value everywhere except edges (prevents interior fill)
+    hue[edges == 0] = 0
+    val[edges == 0] = 0
+    hsv_edges = np.dstack([hue, np.full_like(hue, sat, np.uint8), val])
+    color_edges = cv2.cvtColor(hsv_edges, cv2.COLOR_HSV2BGR)
+
+    # overlay: only mix where edges==1 (alpha elsewhere = 0)
+    m3 = (edges > 0).astype(np.uint8)
+    m3 = np.repeat(m3[..., None], 3, axis=2)                 # (H,W,3)
+    out = img.astype(np.float32)*(1 - alpha*m3) + color_edges.astype(np.float32)*(alpha*m3)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+def _detect_retina_mask(gray_or_bgr, thr=12):
+    """Return 2-D uint8 mask: 255 inside retina, 0 elsewhere."""
+    g = cv2.cvtColor(gray_or_bgr, cv2.COLOR_BGR2GRAY) if gray_or_bgr.ndim==3 else gray_or_bgr
+    g = cv2.GaussianBlur(g, (11,11), 0)
+    g = cv2.normalize(g, None, 0, 255, cv2.NORM_MINMAX)
+    _, binm = cv2.threshold(g, thr, 255, cv2.THRESH_BINARY)
+
+    cnts, _ = cv2.findContours(binm, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return np.full_like(g, 255, np.uint8)
+    c = max(cnts, key=cv2.contourArea)
+    mask = np.zeros_like(g, np.uint8)
+    cv2.drawContours(mask, [c], -1, 255, thickness=cv2.FILLED)
+    return mask
+
+def _norm_percentile(x, mask_u8=None, p=(1,99)):
+    """Percentile normalization; if mask given, compute stats inside mask."""
+    x = x.astype(np.float32)
+    if mask_u8 is not None:
+        vv = x[mask_u8==255]
+        if vv.size:
+            lo, hi = np.percentile(vv, list(p))
+        else:
+            lo, hi = np.percentile(x, list(p))
+    else:
+        lo, hi = np.percentile(x, list(p))
+    if hi <= lo:
+        return np.clip(x, 0, 255).astype(np.uint8)
+    y = (x - lo) / (hi - lo)
+    return (np.clip(y, 0, 1) * 255).astype(np.uint8)
+
+
+# --- drop-in: smart auto-crop for round retina + letterbox back ---
+def _autocrop_retina_letterbox(img, thr=12, margin=50):
+    """
+    Preview-only:
+      1) detect bright retina area (robust to vignetting),
+      2) crop to its bounding rect (+ margin),
+      3) letterbox back to original size.
+    """
+    H, W = img.shape[:2]
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    # normalize a bit, then threshold low intensities (keep brighter disc)
+    g = cv2.GaussianBlur(gray, (11,11), 0)
+    g = cv2.normalize(g, None, 0, 255, cv2.NORM_MINMAX)
+    _, binm = cv2.threshold(g, thr, 255, cv2.THRESH_BINARY)
+    # keep the largest component
+    cnts, _ = cv2.findContours(binm, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return img  # nothing detected; keep original
+    c = max(cnts, key=cv2.contourArea)
+    x,y,w,h = cv2.boundingRect(c)
+    # expand a little
+    x = max(0, x - margin); y = max(0, y - margin)
+    w = min(W - x, w + 2*margin); h = min(H - y, h + 2*margin)
+    crop = img[y:y+h, x:x+w]
+
+    # letterbox back to (W,H) preserving aspect
+    ch, cw = crop.shape[:2]
+    scale = min(W / cw, H / ch)
+    nw, nh = int(cw*scale), int(ch*scale)
+    resized = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    canvas = np.zeros((H, W, 3), np.uint8)
+    ox = (W - nw)//2; oy = (H - nh)//2
+    canvas[oy:oy+nh, ox:ox+nw] = resized
+    return canvas
+
+
+def _letterbox(img, target_hw, pad_color=(0, 0, 0)):
+    """Aspect-ratio preserving resize with padding to exactly (H,W)."""
+    H, W = target_hw
+    h, w = img.shape[:2]
+    if h == 0 or w == 0:
+        return np.zeros((H, W, 3), dtype=np.uint8)
+
+    scale = min(W / w, H / h)
+    nw, nh = int(round(w * scale)), int(round(h * scale))
+    resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
+
+    canvas = np.full((H, W, 3), pad_color, dtype=np.uint8)
+    y0 = (H - nh) // 2
+    x0 = (W - nw) // 2
+    canvas[y0:y0 + nh, x0:x0 + nw] = resized
+    return canvas
+
+def _to_tile(img, target_hw):
+    """Force BGR uint8, then letterbox to target tile size."""
     if img is None:
         return None
     if img.ndim == 2:
         img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
     if img.dtype != np.uint8:
         img = cv2.convertScaleAbs(img)
-    if target_shape is not None and (img.shape[0] != target_shape[0] or img.shape[1] != target_shape[1]):
-        img = cv2.resize(img, (target_shape[1], target_shape[0]))
-    return img
+    return _letterbox(img, target_hw, pad_color=(0, 0, 0))
 
-def _label(im, text):
-    cv2.putText(im, text, (10, 26), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255,255,255), 3, cv2.LINE_AA)
-    return im
+def _kirsch_responses(gray_f32: np.ndarray):
+    # 8 Kirsch kernels (same as the repo)
+    K = [
+        np.array([[-3,-3, 5],[-3, 0, 5],[-3,-3, 5]], np.float32),  # 0  (east)
+        np.array([[-3, 5, 5],[-3, 0, 5],[-3,-3,-3]], np.float32),  # 1
+        np.array([[ 5, 5, 5],[-3, 0,-3],[-3,-3,-3]], np.float32),  # 2  (north)
+        np.array([[ 5, 5,-3],[ 5, 0,-3],[-3,-3,-3]], np.float32),  # 3
+        np.array([[ 5,-3,-3],[ 5, 0,-3],[ 5,-3,-3]], np.float32),  # 4  (west)
+        np.array([[-3,-3,-3],[ 5, 0,-3],[ 5, 5,-3]], np.float32),  # 5
+        np.array([[-3,-3,-3],[-3, 0,-3],[ 5, 5, 5]], np.float32),  # 6  (south)
+        np.array([[-3,-3,-3],[-3, 0, 5],[-3, 5, 5]], np.float32),  # 7
+    ]
+    resp = [cv2.filter2D(gray_f32, cv2.CV_32F, k) for k in K]
+    resp = np.stack(resp, axis=-1)             # (H,W,8)
+    mag  = np.max(resp, axis=-1)               # magnitude
+    ori  = np.argmax(resp, axis=-1).astype(np.uint8)  # 0..7
+    mag  = np.abs(mag)
+    return mag, ori
 
-def _safe_ratio(num, den, eps=1e-6):
-    num = num.astype(np.float32)
-    den = den.astype(np.float32)
-    r = num / (den + eps)
-    # robust min-max normalize to 0..255
-    r = r - r.min()
-    if r.max() > 0:
-        r = r / r.max()
-    return (r * 255.0).clip(0,255).astype(np.uint8)
+def _retina_mask(gray_u8: np.ndarray):
+    """Loose circular mask to ignore black borders/rings."""
+    blur = cv2.GaussianBlur(gray_u8, (9,9), 0)
+    _, th = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY+cv2.THRESH_OTSU)
+    th = cv2.morphologyEx(th, cv2.MORPH_OPEN, np.ones((5,5), np.uint8), iterations=1)
+    th = cv2.morphologyEx(th, cv2.MORPH_CLOSE, np.ones((9,9), np.uint8), iterations=1)
+    return th
 
-# ---------- transforms (color/contrast) ----------
+def _percentile_norm(x: np.ndarray, mask: np.ndarray, lo=5, hi=99.5):
+    """Normalize by percentiles inside mask to avoid halo dominance."""
+    if mask is None or not np.any(mask):
+        lo_v, hi_v = np.percentile(x, [lo, hi])
+    else:
+        sel = x[mask>0]
+        if sel.size < 10:
+            lo_v, hi_v = np.percentile(x, [lo, hi])
+        else:
+            lo_v, hi_v = np.percentile(sel, [lo, hi])
+    hi_v = max(hi_v, lo_v+1e-6)
+    y = (x - lo_v) / (hi_v - lo_v)
+    return np.clip(y, 0, 1)
 
-def t_original(img):  # baseline
-    return img.copy()
-
-def t_clahe_color(img):
+def apply_kirsch_mag(img_bgr: np.ndarray,
+                     canny=(120, 220),
+                     thin_erode=1,
+                     pnorm=(5, 99.5)) -> np.ndarray:
     """
-    CLAHE (color-preserving)
-    Converts BGR→LAB, applies CLAHE to L (lightness), merges back to BGR.
-    Effect: boosts local contrast without color shifts; good for stained/unstained
-    separation and subtle ERM boundaries.
-    OpenCV: cv2.createCLAHE, cv2.cvtColor
-    Ref: Pizer et al., 1987; OpenCV hist/CLAHE docs.
+    Grayscale Kirsch magnitude with *thin* edges.
     """
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
-    L, A, B = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8,8))
-    L2 = clahe.apply(L)
-    out = cv2.cvtColor(cv2.merge((L2, A, B)), cv2.COLOR_LAB2BGR)
-    return out
+    h, w = img_bgr.shape[:2]
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    # light denoise to stabilize kernels
+    gray = cv2.bilateralFilter(gray, 7, 50, 7)
+    mask_ret = _retina_mask(gray)
 
-def t_unsharp(img, ksize=9, sigma=10.0, amount=1.5):
-    """
-    Unsharp masking (high-boost sharpening).
-    Effect: accentuates edges (tools, ERM folds).
-    Impl: GaussianBlur → addWeighted(original, 1+amount, blur, -amount).
-    OpenCV: GaussianBlur, addWeighted.
-    Ref: Bovik (2000), classic image enhancement.
-    """
-    blur = cv2.GaussianBlur(img, (ksize, ksize), sigma)
-    out = cv2.addWeighted(img, 1.0 + amount, blur, -amount, 0)
-    return out
+    mag, _ = _kirsch_responses(gray.astype(np.float32))
+    mag = _percentile_norm(mag, mask_ret, lo=pnorm[0], hi=pnorm[1])
+    mag_u8 = (mag*255).astype(np.uint8)
 
-def t_gamma(img, gamma=1.5):
-    """
-    Gamma correction (nonlinear brightness).
-    Effect: lifts dark/transparent membrane; compresses highlights.
-    Impl: per-channel LUT with γ (default ~1.5).
-    OpenCV: cv2.LUT.
-    Ref: Bankman (2009), medical imaging preproc.
-    """
-    inv = 1.0 / gamma
-    table = (np.arange(256) / 255.0) ** inv
-    table = (table * 255.0).astype(np.uint8)
-    return cv2.LUT(img, table)
+    # thin edges via Canny mask
+    e = cv2.Canny(gray, canny[0], canny[1])
+    e = cv2.bitwise_and(e, e, mask=mask_ret)
+    if thin_erode > 0:
+        k = cv2.getStructuringElement(cv2.MORPH_RECT, (2*thin_erode+1, 2*thin_erode+1))
+        e = cv2.erode(e, k, iterations=1)
 
-# ---------- channel separations / derived channels ----------
-
-def t_green_only(img):
-    """
-    Green channel view (grayscale expanded to 3-ch).
-    Effect: removes hue; shows intensity where G is strongest.
-    Useful when retina contrast appears mainly in G.
-    OpenCV: split, cvtColor.
-    """
-    g = img[:,:,1]
-    return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
-
-def t_blue_only(img):
-    """
-    Blue channel view.
-    Effect: emphasizes Brilliant Blue dye regions vs. background.
-    OpenCV: split, cvtColor.
-    """
-    b = img[:,:,0]
-    return cv2.cvtColor(b, cv2.COLOR_GRAY2BGR)
-
-def t_twoch_rb(img):
-    """
-    2-Channel (R+B) composite, green suppressed.
-    Effect: exaggerates blue-dyed membrane vs. reddish retina without full
-    false color; simple spectral separation.
-    OpenCV: split/merge.
-    """
-    """2-Ch (R+B): show blue and red, suppress green."""
-    b, g, r = cv2.split(img)
-    # map as: B->B, R->R, G->0
-    out = cv2.merge([b, np.zeros_like(g), r])
-    return out
-
-def t_r_over_b(img):
-    """
-    R/B ratio (robust).
-    Effect: highlights areas where red dominates over blue (or vice versa if inverted).
-    Impl: ratio with epsilon; min-max normalize to 0..255; expand to 3-ch.
-    OpenCV/NumPy ops.
-    Ref: Channel-ratio techniques commonly used in ophthalmic image analysis.
-    """
-    """R/B ratio (robust). Often complements B/G when blue dye present."""
-    b, g, r = cv2.split(img)
-    ratio = _safe_ratio(r, b)
-    return cv2.cvtColor(ratio, cv2.COLOR_GRAY2BGR)
-
-def t_lab_L(img):
-    """
-    LAB-L (lightness only).
-    Effect: removes hue; retains illumination/contrast edges.
-    OpenCV: cvtColor.
-    """
-    """Lightness only; removes hue, keeps illumination/contrast."""
-    L = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)[:,:,0]
-    return cv2.cvtColor(L, cv2.COLOR_GRAY2BGR)
-
-def t_false_color_hsv(img, channel="B"):
-    """
-    False-color composite in HSV.
-    Effect: maps one informative channel to Value while fixing Hue (~orange)
-    and moderate Saturation → creates separable color contrast for annotators
-    without inventing edges.
-    OpenCV: cvtColor HSV<->BGR.
-    """
-    """
-    Map one channel to HSV for pseudo-coloring:
-    - value := normalized chosen channel
-    - hue := fixed (e.g., 30°/orange) to avoid weird tints
-    """
-    b, g, r = cv2.split(img)
-    ch = {"B": b, "G": g, "R": r}.get(channel, g)
-    ch = ch.astype(np.float32)
-    ch = (ch - ch.min()) / (ch.max() - ch.min() + 1e-6)
-    V = (ch * 255).astype(np.uint8)
-    H = np.full_like(V, 30, dtype=np.uint8)   # ~orange
-    S = np.full_like(V, 200, dtype=np.uint8)  # fairly saturated
-    hsv = cv2.merge([H, S, V])
-    bgr = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
-    return bgr
-
-def t_gabor_bank(img):
-    """
-    Gabor filter bank (0°,45°,90°,135°; max response).
-    Effect: enhances oriented textures/striations, sometimes revealing ERM folds.
-    OpenCV: getGaborKernel, filter2D; normalize to 0..255; expand to 3-ch.
-    Ref: Daugman (1985); texture analysis in medical imaging.
-    """
-    """Max response of a small oriented Gabor bank (grayscale → 3ch)."""
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    acc = np.zeros_like(gray, dtype=np.float32)
-    thetas = [0, np.pi/4, np.pi/2, 3*np.pi/4]
-    for th in thetas:
-        k = cv2.getGaborKernel((21,21), 8.0, th, 10.0, 0.5, 0, ktype=cv2.CV_32F)
-        resp = cv2.filter2D(gray, cv2.CV_32F, k)
-        np.maximum(acc, resp, out=acc)
-    acc = cv2.normalize(acc, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-    return cv2.cvtColor(acc, cv2.COLOR_GRAY2BGR)
-
-def t_pca_pc1(img):
-    """
-    PCA PC1 (unsupervised spectral mixing per frame).
-    Effect: grayscale projection maximizing variance; may separate dye vs tissue.
-    Impl: OpenCV PCACompute/PCAProject on float32; safe normalization; 3-ch expand.
-    OpenCV: cv2.PCACompute, cv2.PCAProject.
-    Ref: Jolliffe, Principal Component Analysis.
-    """
-    """
-    Robust PCA (PC1) using OpenCV:
-      - float32 data with OpenCV's PCACompute / PCAProject (stable & fast)
-      - guards against NaN/Inf and near-constant images
-      - returns 3-channel BGR uint8 image
-    """
-    h, w, _ = img.shape
-
-    # Flatten to (N,3) in float32
-    X = img.reshape(-1, 3).astype(np.float32)
-
-    # Clean any nans
-    X = np.nan_to_num(X, nan=0.0, posinf=255.0, neginf=0.0)
-
-    # If image is constant -> zeros
-    if not np.isfinite(X).all() or X.var() < 1e-6:
-        g = np.zeros((h, w), dtype=np.uint8)
-        return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
-
-    # OpenCV PCA (keeps things numerically well-behaved)
-    # mean: (1,3), eigenvectors: (3,3) sorted by descending eigenvalue
-    mean, eigenvectors = cv2.PCACompute(X, mean=None, maxComponents=1)
-    if eigenvectors is None or eigenvectors.shape[0] == 0:
-        g = np.zeros((h, w), dtype=np.uint8)
-        return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
-
-    pc1 = eigenvectors[0:1, :]  # shape (1,3)
-
-    # Project onto PC1 → (N,1)
-    proj = cv2.PCAProject(X, mean, pc1)
-    proj = proj.reshape(h, w)
-
-    # Normalize to 0..255
-    pmin = float(np.min(proj))
-    pmax = float(np.max(proj))
-    if not np.isfinite(pmin) or not np.isfinite(pmax) or (pmax - pmin) < 1e-6:
-        g = np.zeros((h, w), dtype=np.uint8)
-        return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
-
-    g = ((proj - pmin) / (pmax - pmin) * 255.0).astype(np.uint8)
-
-    # Return as 3-channel
-    return cv2.cvtColor(g, cv2.COLOR_GRAY2BGR)
+    out = np.zeros((h, w), np.uint8)
+    out[e>0] = mag_u8[e>0]
+    return cv2.cvtColor(out, cv2.COLOR_GRAY2BGR)
 
 
-DEFAULT_ORDER = [
-    ("Original",        t_original),
-    ("CLAHE",           t_clahe_color),
-    ("Unsharp",         t_unsharp),
-    ("Gamma correct",           t_gamma),
-    ("G-only",          t_green_only),
-    ("B-only",          t_blue_only),
-    ("2-Ch (R+B)",      t_twoch_rb),
-    ("R/B ratio",       t_r_over_b),
-    ("LAB-L",           t_lab_L),
-    ("False-color (B)", t_false_color_hsv),
-    ("Gabor (bank)",    t_gabor_bank),
-    ("PCA PC1",         t_pca_pc1),
-]
+
+# Name → (callable, pretty label)
+TRANSFORMS: Dict[str, Tuple[Callable, str]] = {
+    "Original":         (t_original,       "Original"),
+    "CLAHE":            (t_clahe_color,    "CLAHE"),
+    "Unsharp":          (t_unsharp,        "Unsharp"),
+    "Gamma correct":    (t_gamma,          "Gamma"),
+    "2-Ch (R+B)":       (t_twoch_rb,       "2-Ch (R+B)"),
+    "G-only":           (t_g_only,         "G-only"),
+    "B-only":           (t_b_only,         "B-only"),
+    "PCA PC1":          (t_pca_pc1,        "PCA PC1"),
+    "Scharr (mag)":     (apply_scharr_mag,     "Scharr (mag)"),
+    "Kirsch (col)":     (apply_kirsch_color_thin,     "Kirsch (col)"),
+}
+
+# ----------------------------- main API --------------------------------------
 
 def save_previews(
     in_dir: str,
     out_dir: str,
+    include: List[str],
     allow_overwrite: bool = False,
-    include: list[str] | None = None,
+    cols: int = 4,
+    label_color=(0, 255, 0),
+    auto_crop=True,
+    allow_append_to_existing = False
 ):
     """
-    Build a labeled panel per frame with selected transforms.
-      - include: optional list of names to keep (subset of DEFAULT_ORDER labels)
+    Build a consistent grid panel for each input frame using the transforms
+    listed in `include`. Unknown names are skipped.
     """
-    prepare_output_dir(out_dir, allow_overwrite, step_name="annotator_previews")
+    prepare_output_dir(out_dir, allow_overwrite, allow_append_to_existing, step_name="annotator_previews")
 
-    # choose transforms
-    pipeline = [(n,f) for (n,f) in DEFAULT_ORDER if (include is None or n in include)]
-    if not pipeline:
-        pipeline = DEFAULT_ORDER[:]
+    # gather frames
+    frames = sorted([p for p in glob(os.path.join(in_dir, "*.jpg")) +
+                           glob(os.path.join(in_dir, "*.png"))])
+    if not frames:
+        print(f"[annotator_previews] No images in {in_dir}")
+        return
 
-    # files
-    exts = (".jpg",".jpeg",".png",".bmp")
-    files = sorted([f for f in os.listdir(in_dir) if f.lower().endswith(exts)])
+    # load one to determine target tile size
+    probe = cv2.imread(frames[0])
+    if probe is None:
+        print(f"[annotator_previews] Could not read any image in {in_dir}")
+        return
+    base_h, base_w = probe.shape[:2]
 
-    for f in tqdm(files, desc="annotator_previews"):
-        path = os.path.join(in_dir, f)
-        img  = cv2.imread(path, cv2.IMREAD_COLOR)
-        if img is None:
+    # build list of (name, fn) to apply in order
+    ops = [(name, TRANSFORMS[name][0], TRANSFORMS[name][1])
+           for name in include if name in TRANSFORMS]
+
+    for fp in tqdm(frames, desc="annotator_previews"):
+        img0 = cv2.imread(fp)
+        if img0 is None:
             continue
-
-        H, W = img.shape[:2]
+        if auto_crop:
+            img0 = _autocrop_retina_letterbox(img0)
         tiles = []
-        for name, fn in pipeline:
+        for name, fn, pretty in ops:
             try:
-                out = fn(img)
-                out = _ensure_bgr(out, (H, W))
-                tiles.append(_label(out, name))
-            except Exception:
-                # skip failed transform for this image
-                continue
+                out = fn(img0.copy())
+            except Exception as e:
+                print(f"[annotator_previews] {name} failed on {os.path.basename(fp)}: {e}")
+                out = np.zeros_like(img0)
+            tile = _to_tile(out, (base_h, base_w))
+            tile = _label(tile, pretty, pos=(20, 80), color=label_color)
+            tiles.append(tile)
 
         if not tiles:
             continue
 
-        # grid: 4 tiles per row
-        row_w = 4
-        rows = [cv2.hconcat(tiles[i:i+row_w]) for i in range(0, len(tiles), row_w)]
-        # pad last row if needed (to keep vconcat happy)
-        last = rows[-1]
-        need = row_w - (len(tiles) % row_w) if (len(tiles) % row_w) else 0
-        if need and tiles:
-            pad = np.zeros_like(tiles[0])
-            padded = [pad]*need
-            rows[-1] = cv2.hconcat([last] + padded) if last.ndim > 0 else last
+        # pad last row
+        while len(tiles) % cols != 0:
+            tiles.append(np.zeros((base_h, base_w, 3), dtype=np.uint8))
+
+        # concat grid
+        rows = []
+        for i in range(0, len(tiles), cols):
+            rows.append(cv2.hconcat(tiles[i:i+cols]))
         panel = cv2.vconcat(rows)
 
-        cv2.imwrite(os.path.join(out_dir, f), panel)
+        out_path = os.path.join(out_dir, os.path.basename(fp))
+        cv2.imwrite(out_path, panel)
+
+
+
+def run_from_config(case_root: str, cfg: dict):
+    """
+    Picks the best available frames dir under the case and writes panels into
+    <case_root>/annotator_previews/.
+    """
+    for d in ("frames_dedup", "frames_raw", "frames_maskcrop", "frames_cropped"):
+        in_dir = os.path.join(case_root, d)
+        if os.path.isdir(in_dir) and any(os.scandir(in_dir)):
+            break
+    else:
+        print(f"[annotator_previews] No frames_* folder found under {case_root}")
+        return
+
+    out_dir = os.path.join(case_root, "annotator_previews")
+    prv_cfg = cfg.get("previews", {})
+    include = prv_cfg.get("include", ["Original", "CLAHE", "Unsharp", "Gamma correct"])
+    cols = int(prv_cfg.get("cols", 4))
+    allow_overwrite = bool(cfg.get("allow_overwrite", False))
+    auto_crop = cfg.get("previews", {}).get("auto_crop", True)
+    save_previews(
+        in_dir=in_dir,
+        out_dir=out_dir,
+        include=include,
+        allow_overwrite=allow_overwrite,
+        cols=cols,
+        label_color=(0, 255, 0),
+        auto_crop=auto_crop,
+
+    )

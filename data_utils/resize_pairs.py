@@ -1,8 +1,8 @@
 # data_utils/resize_pairs.py
-import os
 import json
-from pathlib import Path
+import os
 from datetime import datetime
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -118,6 +118,7 @@ def run(
     pad_value_mask: int = 0,
     meta_path: str | None = None,
     allow_overwrite: bool = False,
+    allow_append_to_existing = False
 ):
     """
     Resize color+mask pairs without distortion, keeping alignment.
@@ -136,8 +137,8 @@ def run(
     allow_overwrite: clear output dirs first if True
     """
     # Prepare outputs
-    prepare_output_dir(out_color_dir, allow_overwrite, step_name="resize_color")
-    prepare_output_dir(out_mask_dir,  allow_overwrite, step_name="resize_mask")
+    prepare_output_dir(out_color_dir, allow_overwrite, allow_append_to_existing, step_name="resize_color")
+    prepare_output_dir(out_mask_dir,  allow_overwrite, allow_append_to_existing, step_name="resize_mask")
 
     # Gather files by stem
     color_paths = {Path(p).stem: Path(p) for p in Path(in_color_dir).glob("*") if Path(p).suffix.lower() in (".jpg",".jpeg",".png")}

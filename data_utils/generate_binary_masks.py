@@ -1,7 +1,10 @@
 # data_utils/generate_binary_masks.py
-import argparse, os, json
+import argparse
+import json
+import os
 from datetime import datetime
 from pathlib import Path
+
 import cv2
 import numpy as np
 from tqdm import tqdm
@@ -25,8 +28,9 @@ def iter_masks(in_dir):
         if p.suffix.lower() in [".png",".tif",".tiff"]:
             yield p
 
-def run(in_dir, out_dir, meta_path=None, allow_overwrite=False):
-    prepare_output_dir(out_dir, allow_overwrite, step_name="dedup")
+
+def run(in_dir, out_dir, meta_path=None, allow_overwrite=False, allow_append_to_existing = False):
+    prepare_output_dir(out_dir, allow_overwrite, allow_append_to_existing, step_name="dedup")
     count = 0
     for p in tqdm(list(iter_masks(in_dir)), desc="binmask"):
         mask = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)

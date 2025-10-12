@@ -1,7 +1,10 @@
 # tests/test_config_and_cli.py
-import subprocess, sys
+import subprocess
+import sys
 from pathlib import Path
+
 import yaml
+
 
 def test_pipeline_imports():
     import pipeline  # noqa: F401

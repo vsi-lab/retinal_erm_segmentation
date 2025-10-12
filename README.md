@@ -134,6 +134,7 @@ code/
     masks_multiclass_crop/         # Cropped masks here (if cropping done  after annotations
     masks_binary/                  # derived by script (nonzero→255)
     annotator_previews/            # Color mask image enhancement to aid annotators.
+    train_aug_samples/             # Dump preview of Augmentation to be applied for training.
     frames_resized                 # Resized color frames for training
     masks_resized                  # Resized masks for training
     metadata/                      # per-step JSON logs
@@ -241,7 +242,7 @@ Export into:
 ```
 
 ### 4) Preprocessing : 
-#### 4a) Marks cropping, binary masks, metadata file.
+#### 4a) Masks cropping, binary masks, metadata file.
 
 ```bash
 # Prepare training masks
@@ -258,6 +259,10 @@ python pipeline.py --config ../config.yaml --cmd binmask --case case1
 # Generate single metadata file.
 python pipeline.py --config config.yaml --cmd tags --case case1
  it would write {work_root}/{run_id}/{case_id}/metadata/tags.csv
+ 
+# resize images + masks
+ python pipeline.py --config config.yaml --cmd resize --case case1 
+   it would write {work_root}/{run_id}/{case_id}/frames_resized & masks_resized 
 ```
 
 #### 4b) Image enhancement for annotators
@@ -272,8 +277,8 @@ To aid annotators (not as direct model preprocessing), several image transformat
 These are integrated in the pipeline’s `annotator_previews` step, allowing annotators to preview multiple transformations of each frame.
 ```
 # Run below.
-python pipeline.py --config config.yaml --cmd previews --case case1
-    it would write {work_root}/{run_id}/{case_id}/annotator_previews/
+python pipeline.py --config config.yaml --cmd preview_augs --case case1
+    it would write {work_root}/{run_id}/training/aug_previews/
 ```
 
 
@@ -288,26 +293,168 @@ python pipeline.py --config ../config.yaml --cmd split
 
 ## Training (baseline – to be expanded)
 
-**Datasets:**  
-- Read `splits/train.txt`, `val.txt`, `test.txt` (paths to `frames_cropped/*`).  
-- For each image path, replace `/frames_cropped/` with `/masks_multiclass/` (or `/masks_binary/`) to locate the mask.
+### Dataset Structure
+Each case folder under a run has both images and masks:
+```
+<work_root>/<run_id>/<case_id>/
+  ├── frames_resized/             # 1st preferred images for training (resized + cropped + aligned)
+  ├── masks_resized/              # cropped + resized masks (multi-class)
+  ├── frames_maskcrop/            # 2nd preferred images for training (cropped + aligned)
+  ├── masks_multiclass_crop/      # cropped masks (multi-class)
+  ├── masks_binary/               # optional binary masks (if use_binary_masks=true)
+  ├── metadata/                   # JSON/CSV metadata per frame
+  └──          
+```
 
-**Datasets: Metadata**  
-- Read the metadata.csv file to be input to model + image + mask during training/inference
-- This metadata.csv file would have columns like 
-  `image_name,phase,<other_tag_columns...>,membrane_present,forceps_present,light_tool_present,object_count`
+Splits are controlled by text files under splits/:
+```
+splits/
+  ├── train.txt
+  ├── val.txt
+  └── test.txt
+```
 
-**Preprocessing (loader):**
-- Resize **on the fly** to `train_prep.target_size` from `config.yaml`.
-- Augment **train only**: flip, rotate ±15°, small scale/shift; photometric on image only.
-- Interpolation: **bilinear** for images, **nearest** for masks.
+Each file contains a list of `case_id`s.  
+`pipeline.py` uses these to build the train/val/test datasets.
 
-**Baselines to add in `training/`:**
-- `train.py` with U-Net/DeepLabv3+ (PyTorch).
-- Loss: Dice + BCE (or Dice + Focal).
-- Metrics: per-class Dice, mIoU; boundary F1 for thin structures.
-- Logging: TensorBoard or W&B.
+---
 
+### Metadata
+The `metadata.csv` file (if used) should accompany frames and masks.  
+
+It may include columns such as:
+
+`image_name, phase, <other_tags…>, membrane_present, forceps_present, light_tool_present, object_count`
+
+This metadata can be used for extra supervision or analysis.
+
+---
+
+### Preprocessing & Augmentation
+During training, images and masks are processed as follows:
+
+- **Resize (letterbox):** Images and masks are resized to `train.target_size` from `config.yaml` while keeping aspect ratio. This prevents retinal structures from becoming oval.  
+- **Augmentations (applied only to training set):**  
+  - Rotate +6° → Rotates the image and mask slightly (6 degrees clockwise). Helps the model handle small orientation variations.
+  - Scale ×1.03 → Zooms in by 3%. Simulates slight magnification changes from the surgical camera.
+  - Translate 3% → Shifts the image and mask by ~3% of width/height. Mimics small movements of the surgical field.
+  - Color Jitter → Randomly perturbs brightness, contrast, saturation, and hue. Improves robustness to lighting variations.
+  - H-Flip → Flips image and mask horizontally. Helps generalize across mirrored surgical views.    - 
+- **Interpolation:** Bilinear for images, nearest for masks.  
+
+Augmentations are applied **on the fly** in the DataLoader (not pre-saved).
+
+---
+
+### Previewing Augmentations
+We can generate augmentation preview panels to visually check what the model will see:
+
+```bash
+python pipeline.py --config config.yaml --cmd preview_augs --case case1
+
+# This will write panels into:
+<work_root>/<run_id>/<case_id>/train_aug_samples/
+```
+
+Each panel contains:
+- Top row → original image + mask 
+- Bottom row → augmented image + mask
+
+---
+
+### Training Loop
+
+Training is implemented in train.py:
+- Models: UNet (default), extendable (e.g., DeepLabv3+)
+- Losses:
+- Binary segmentation → BCE + Dice
+- Multi-class segmentation → CE + Dice
+- Metrics: mean Dice, mIoU (extendable)
+- Checkpoints: saved every ckpt_every epochs
+- Device: automatically uses CUDA / MPS / CPU
+
+---
+
+### Run training:
+```
+python pipeline.py --config config.yaml --cmd train
+```
+
+#### Optional examples:
+```
+# Restrict to specific cases
+python pipeline.py --config config.yaml --cmd train --case case1 --case case2
+
+# Change run_id (for experiment tracking)
+python pipeline.py --config config.yaml --cmd train --run_id exp_2025-10-06 
+```
+---
+
+###  Training Outputs
+```
+<work_root>/<run_id>/training/
+  └── <experiment>_<timestamp>/
+        ├── config_snapshot.yaml     # frozen config for reproducibility
+        ├── logs/                    # CSV logs; TensorBoard/W&B optional
+        ├── ckpts/
+        │   ├── epoch_0005.pt
+        │   ├── epoch_0010.pt
+        │   └── best.pt              # best validation checkpoint
+        └── metrics.json             # final summary (loss, Dice, IoU, etc.)
+```
+---
+
+### Clinical Augmentation Safety Note
+
+Based on discussions with Dr. Carrasco and Prof. Lee, augmentation must preserve clinical orientation.
+- Large flips or 90°/180° rotations are avoided, as they produce unrealistic surgical fields.
+- Safe augmentations include: small rotations, minor scaling/translation, and modest brightness/contrast changes.
+- This ensures the dataset diversity improves model robustness while keeping visual realism for annotators and clinicians.
+
+---
+
+---
+
+
+### Training Data Flow (Diagram)
+
+This flow shows the path from original frame/mask → resize with aspect ratio preserved → on-the-fly augmentations → training batches.
+
+```
+                +------------------------------+
+                | Original Surgical Frame      |
+                | + Corresponding Mask         |
+                +--------------+---------------+
+                               |
+                               v
+                +------------------------------+
+                | Resize (letterbox to target) |
+                |  • preserve aspect ratio     |
+                |  • pad to hit target size    |
+                +--------------+---------------+
+                               |
+                               v
+                +------------------------------+
+                | On-the-fly Augmentations     |
+                +--------------+---------------+
+                               |
+      +------------------------+-------------------------+
+      |                        |                         |
+      v                        v                         v
+ +-----------+           +-----------+             +------------+
+ | Rotation  |           | Scale/    |             | Brightness/|
+ | (±8°)     |           | Translate |             | Contrast   |
+ +-----------+           +-----------+             +------------+
+                               |
+                        (optional) Flip
+                        (off by default)
+                               |
+                               v
+                +------------------------------+
+                | Training Input               |
+                | (augmented Image + Mask)     |
+                +------------------------------+
+```
 ---
 
 ## Evaluation & Inference (to be added)

@@ -1,7 +1,9 @@
 # tests/test_previews.py
 import os
 from pathlib import Path
+
 from data_utils.annotator_previews import save_previews
+
 
 def test_annotator_previews_panel(tmp_repo):
     cfg, case_id, p = tmp_repo
@@ -11,8 +13,8 @@ def test_annotator_previews_panel(tmp_repo):
     save_previews(
         in_dir=str(in_dir),
         out_dir=str(out_dir),
-        allow_overwrite=True
-        # uses the internal 7-tile panel in your implementation
+        allow_overwrite=True,
+        include=["Original", "CLAHE", "Unsharp", "Gamma correct"]
     )
 
     outs = [f for f in os.listdir(out_dir) if f.lower().endswith((".jpg", ".jpeg", ".png"))]
