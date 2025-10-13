@@ -16,7 +16,7 @@ from data_utils.resize_pairs import run as step_resize
 from data_utils.split_train_val_test import run as step_split
 from training.preview_training_augs import run as step_preview_augs
 # Training steps
-from training.train import run as step_train
+# from training.train import run as step_train
 
 
 def load_config(cfg_path: str) -> Dict[str, Any]:
