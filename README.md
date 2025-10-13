@@ -18,6 +18,7 @@ The repo provides:
 ## Background
 Surgical video segmentation is an active research field, especially in **laparoscopic and robotic surgery** for tasks such as instrument tracking, tissue segmentation, and workflow recognition.  
 
+
 **Challenges:**
 - Dynamic lighting, reflections, and motion artifacts  
 - Occlusions by surgical instruments  
