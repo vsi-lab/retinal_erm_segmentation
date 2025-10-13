@@ -1,3 +1,6 @@
+### TESTS : [![ci](https://github.com/vsi-lab/retinal_segmentation/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/vsi-lab/retinal_segmentation/actions/workflows/ci.yml)
+
+
 # Retinal Segmentation (Data ➜ Training ➜ Evaluation)
 
 End-to-end pipeline for **retinal surgery image segmentation** (e.g., ERM + instruments) using **Supervisely** annotations.  
