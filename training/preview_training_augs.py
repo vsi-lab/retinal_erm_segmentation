@@ -164,27 +164,81 @@ def _put_label(img, text, pos=(12, 28)):
     if img is None:
         return None
     cv2.putText(img, text, pos, cv2.FONT_HERSHEY_SIMPLEX,
-                1.2, (0, 255, 0), 2, cv2.LINE_AA)
+                2.6, (0, 255, 0), 3, cv2.LINE_AA)
     return img
 
 def _mask_vis(msk, cfg=None):
-    """Preview-only mask rendering. Binarize + slight dilate so it’s visible in PNGs."""
-    if msk is None:
-        return np.zeros((24, 24, 3), np.uint8)
+    """
+    Robust mask preview renderer.
 
-    if msk.ndim == 3 and msk.shape[2] == 3:
-        gray = cv2.cvtColor(msk, cv2.COLOR_BGR2GRAY)
-    else:
-        gray = msk if msk.ndim == 2 else msk[..., 0]
+    Modes:
+      - "binary_any": show any non-zero label as white (membrane will show).
+      - "index_color": colorize each class ID via a LUT for clear per-class view.
+      - "grayscale_rescale": min-max normalize IDs -> 0..255 grayscale.
+
+    Also supports optional dilation to make thin structures visible.
+    """
+    if msk is None:
+        return np.zeros((32, 32, 3), np.uint8)
 
     pv = (cfg or {}).get("preview_augs", {})
-    mp = pv.get("mask_preview", {}) if pv else {}
-    if mp.get("binarize", True):
-        _, gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    dp = int(mp.get("dilate_px", 3))
-    if dp > 0:
-        gray = cv2.dilate(gray, np.ones((dp, dp), np.uint8), iterations=1)
-    return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+    mp = pv.get("mask_preview", {}) if isinstance(pv, dict) else {}
+
+    mode = mp.get("mode", "binary_any")  # "binary_any" | "index_color" | "grayscale_rescale"
+    dilate_px = int(mp.get("dilate_px", 3))
+
+    # ---- get a single-channel label image (uint8) ----
+    if msk.ndim == 3:
+        # If it's already a colorized PNG, convert to label-ish gray.
+        # Heuristic: if it looks near-binary (unique in {0,255}), keep that.
+        unique_vals = np.unique(msk.reshape(-1, msk.shape[-1]), axis=0)
+        if msk.shape[2] == 3:
+            gray = cv2.cvtColor(msk, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = msk[..., 0].copy()
+    else:
+        gray = msk.copy()
+
+    if gray.dtype != np.uint8:
+        gray = cv2.convertScaleAbs(gray)
+
+    # ---- render by mode ----
+    if mode == "index_color":
+        # map small integer IDs -> RGB colors
+        # default palette: 0=black, 1=cyan, 2=yellow, 3=magenta, 4=green, 5=red
+        default_colors = [
+            (0, 0, 0),       # 0 background (BGR)
+            (255, 255, 0),   # 1 -> cyan  (BGR)
+            (0, 255, 255),   # 2 -> yellow
+            (255, 0, 255),   # 3 -> magenta (membrane by default)
+            (0, 255, 0),     # 4 -> green
+            (0, 0, 255),     # 5 -> red
+        ]
+        colors = mp.get("class_colors", default_colors)
+        # build a LUT up to max label
+        max_lab = int(gray.max())
+        lut = np.zeros((max_lab + 1, 3), np.uint8)
+        for i in range(max_lab + 1):
+            lut[i] = colors[i] if i < len(colors) else (128, 128, 128)
+        vis = lut[gray]  # (H,W,3)
+    elif mode == "grayscale_rescale":
+        mn, mx = int(gray.min()), int(gray.max())
+        if mx > mn:
+            vis = cv2.convertScaleAbs(gray, alpha=255.0 / (mx - mn), beta=-255.0 * mn / (mx - mn))
+        else:
+            vis = np.zeros_like(gray, np.uint8)
+        vis = cv2.cvtColor(vis, cv2.COLOR_GRAY2BGR)
+    else:
+        # "binary_any": show any non-zero as white (membrane won’t disappear)
+        binm = (gray > 0).astype(np.uint8) * 255
+        vis = cv2.cvtColor(binm, cv2.COLOR_GRAY2BGR)
+
+    # Optional dilation to thicken thin masks for visibility ONLY IN PREVIEW
+    if dilate_px > 0:
+        kernel = np.ones((dilate_px, dilate_px), np.uint8)
+        vis = cv2.dilate(vis, kernel, iterations=1)
+
+    return vis
 
 # ------------------------------------------------------------------------------------
 # Paired, mask-safe deterministic transforms (for preview)
@@ -366,11 +420,11 @@ def _tight_crop(img, thresh=12, margin=6):
 # ------------------------------------------------------------------------------------
 # Public entry point
 # ------------------------------------------------------------------------------------
-def run(cfg, cases_sel, max_images_per_case=6):
-    one_strip   = bool(_cfg_pv(cfg, "one_strip", False))
-    scale_up    = float(_cfg_pv(cfg, "scale_up", 1.0))
+def run(cfg, cases_sel):
+    # one_strip   = bool(_cfg_pv(cfg, "one_strip", False))
+    # scale_up    = float(_cfg_pv(cfg, "scale_up", 1.0))
     prefer_resz = bool(_cfg_pv(cfg, "prefer_resized", True))
-
+    max_images_per_case = cfg.get("preview_augs", {}).get('max_images_per_case', 6)
     save_root = os.path.join(cfg["work_root"], cfg["run_id"], "training", "aug_previews")
     prepare_output_dir(save_root, allow_overwrite=True, step_name="preview_augs")
 

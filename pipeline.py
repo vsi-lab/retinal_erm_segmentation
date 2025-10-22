@@ -271,7 +271,7 @@ def run_resize(cfg, cases_sel):
 def run_training_previews(cfg, cases_sel):
     print(">> [preview_augs]")
     if not cfg.get("dry_run", False):
-        step_preview_augs(cfg, cases_sel, max_images_per_case=6)
+        step_preview_augs(cfg, cases_sel)
 
 def run_train(cfg):
     print(">> [train] starting…")

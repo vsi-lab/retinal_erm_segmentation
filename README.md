@@ -291,7 +291,7 @@ python pipeline.py --config config.yaml --cmd preview_augs --case case1
 python pipeline.py --config ../config.yaml --cmd split
 ```
 
-> Final dataset = `frames_cropped/`, `masks_multiclass/` (and/or `masks_binary/`), plus `splits/*.txt`.
+> Final dataset = `frames_maskcrop/`, `masks_multiclass/` (and/or `masks_binary/`), plus `splits/*.txt`.
 
 ---
 

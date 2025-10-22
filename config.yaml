@@ -21,15 +21,15 @@ crop_using_masks: true
 
 # Cases/videos to process
 cases:
-  - case_id: "case5"
-    video_path: "{data_root}/raw_videos/4.mp4"
+  - case_id: "case4"
+    video_path: "{data_root}/raw_videos/3.mp4"
     fps: 1
-  - case_id: "case6"
-    video_path: "{data_root}/raw_videos/5.mp4"
-    fps: 1
-  - case_id: "case7"
-    video_path: "{data_root}/raw_videos/6.mp4"
-    fps: 1
+#  - case_id: "case6"
+#    video_path: "{data_root}/raw_videos/5.mp4"
+#    fps: 1
+#  - case_id: "case7"
+#    video_path: "{data_root}/raw_videos/6.mp4"
+#    fps: 1
 
 # Frame extraction settings
 extract:
@@ -59,7 +59,7 @@ maskcrop:
   per_video_fixed_roi: true      # use one generous union bbox per case if possible
   sample_stride: 1               # sample every 2nd mask when estimating ROI
   # --- Bounding-box safety margins ------------------------------
-  margin_px: 120                 # extra pixels on each side beyond the detected bbox
+  margin_px: 130                 # extra pixels on each side beyond the detected bbox
   # --- Color-based retina union (optional but recommended) ------
   use_color_union: false          # combine mask bbox with non-black retina bbox, prefer true with per_video_fixed_roi = false
   allow_overwrite: true         # set true to auto-clear old crops if re-running
@@ -107,10 +107,11 @@ train_prep:
 
 preview_augs:
   prefer_resized: true
-  one_strip: true         # still one file per frame
-  cols: 3                 # <- NEW: how many tiles per row in the strip
-  tile_max_w: 320         # <- NEW: shrink each tile before layout (keeps PNG small)
-  scale_up: 1.3           # final upscaling for readability (optional)
+#  one_strip: true         # still one file per frame
+  cols: 3                 # how many tiles per row in the strip
+  tile_max_w: 320         # shrink each tile before layout (keeps PNG small)
+#  scale_up: 1.3           # final upscaling for readability (optional)
+  max_images_per_case: 30
 
   # tighten tiles by removing dark borders (preview only)
   header_h: 26          # label strip height (reduces “gap above retina”)
@@ -125,8 +126,16 @@ preview_augs:
   label_pos: [10, 22]  # x, y in pixels
 
   mask_preview:
-    binarize: true
-    dilate_px: 3
+    dilate_px: 2
+    mode: binary_any
+#    mode: index_color
+    # optional: override class colors (in BGR)
+    class_colors:
+      - [0, 0, 0]        # 0 background
+      - [255, 255, 0]    # 1 forceps -> cyan
+      - [0, 255, 255]    # 2 light tool -> yellow
+      - [255, 0, 255]    # 3 membrane -> magenta
+
 
   rows:
     - { name: "Rotate +6°",   op: rotate,    deg: 6 }
@@ -136,36 +145,71 @@ preview_augs:
     - { name: "H-Flip",       op: hflip }
 
 
+#train:
+#  model: unet
+#
+#  # data selection
+#  use_maskcrop: true          # frames_maskcrop + masks_multiclass_crop
+#  use_binary_masks: false     # true → convert mask to {0,1} on the fly
+#  # multiclass_num_classes: 4 # optional; set when not binary (else auto-detect)
+#
+#  # geometry / sizing
+#  target_size: [512, 512]     # letterboxed, aspect preserved
+#
+#  # augmentations (all in one place)
+#  augment:
+#    rotate_deg: 6
+#    scale_range: [0.97, 1.03]
+#    translate_frac: 0.02
+#    hflip_prob: 0.0                  # set >0 to allow flips
+#    jitter: [0.10, 0.10, 0.10, 0.05] # brightness, contrast, saturation, hue
+#
+#  # optimization
+#  epochs: 20
+#  batch_size: 4
+#  lr: 1.0e-4
+#  num_workers: 4
+#
+#  # checkpoints / logging
+#  ckpt_every: 5
+#  # save_dir: "{work_root}/{run_id}/training/ckpts"  # uncomment only if you override default
+#  use_dice: true
+#  # device: "cuda"  # or "mps" on Apple, or "cpu"
+
+# USe below for option C) i.e. dual head, segmentation using masks + phase tag classifier
 train:
   model: unet
+  # --- Data source control ---
+  prefer_resized: true          # use frames_resized/masks_resized if present
+  use_maskcrop: false           # if false, skip frames_maskcrop entirely
+  use_binary_masks: false       # convert masks to binary (foreground/background) if true
 
-  # data selection
-  use_maskcrop: true          # frames_maskcrop + masks_multiclass_crop
-  use_binary_masks: false     # true → convert mask to {0,1} on the fly
-  # multiclass_num_classes: 4 # optional; set when not binary (else auto-detect)
+  target_size: [512, 512]       # resize target (ignored if prefer_resized=True and sizes match)
 
-  # geometry / sizing
-  target_size: [512, 512]     # letterboxed, aspect preserved
+  # augmentation (already in your file)
+  max_rotate_deg: 8
+  scale_range: [0.97, 1.03]
+  translate_frac: 0.02
+  do_color_jitter: true
+  hflip_prob: 1.0                  # set >0 to allow flips
 
-  # augmentations (all in one place)
-  augment:
-    rotate_deg: 6
-    scale_range: [0.97, 1.03]
-    translate_frac: 0.02
-    hflip_prob: 0.0                  # set >0 to allow flips
-    jitter: [0.10, 0.10, 0.10, 0.05] # brightness, contrast, saturation, hue
+  # NEW: multi-task phase head
+  use_phase_head: true            # turn on phase auxiliary task
+  phase_loss_weight: 0.3          # λ in L = Lseg + λ * Lphase
+  phases:                         # canonical label set (case-insensitive match)
+    - dye_injection
+    - flap_initiation
+    - peeling
+    - completion
 
-  # optimization
+  # bookkeeping
   epochs: 20
   batch_size: 4
   lr: 1.0e-4
   num_workers: 4
-
-  # checkpoints / logging
   ckpt_every: 5
-  # save_dir: "{work_root}/{run_id}/training/ckpts"  # uncomment only if you override default
-  use_dice: true
-  # device: "cuda"  # or "mps" on Apple, or "cpu"
+  save_dir: "{work_root}/{run_id}/training"
+
 
 
 
