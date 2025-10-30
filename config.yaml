@@ -72,12 +72,12 @@ previews:
     - CLAHE
     - Gamma correct
     - 2-Ch (R+B)
-#    - Unsharp
-#    - G-only
-#    - B-only
-#    - PCA PC1
     - Scharr (mag)      #
-#    - Kirsch (col)      # color kirsch
+    #    - Unsharp
+    #    - G-only
+    #    - B-only
+    #    - PCA PC1
+    #    - Kirsch (col)      # color kirsch
 
   cols: 4   # optional, default 4
   auto_crop: true
@@ -192,6 +192,7 @@ train:
   translate_frac: 0.02
   do_color_jitter: true
   hflip_prob: 1.0                  # set >0 to allow flips
+  p: 0.9                           # During training epocs, pick 90% augmented, 10% original per image.
 
   # NEW: multi-task phase head
   use_phase_head: true            # turn on phase auxiliary task

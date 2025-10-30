@@ -72,15 +72,6 @@ def run(cfg, cases_sel=None):
         case_roots.append(os.path.join(cfg["work_root"], cfg["run_id"], c["case_id"]))
 
     # ---------- datasets / loaders ----------
-    aug = LightAugmentor(
-        target_size=(H,W),
-        rotate_deg=float(tcfg.get("max_rotate_deg", 8)),
-        scale_range=tuple(tcfg.get("scale_range", [0.97,1.03])),
-        translate_frac=float(tcfg.get("translate_frac", 0.02)),
-        jitter=bool(tcfg.get("do_color_jitter", True)),
-        hflip_prob=float(tcfg.get("hflip_prob", 0.0))
-    )
-
     aug_cfg = tcfg.get("augment", {})
     augmentor = LightAugmentor(
         target_size=tuple(tcfg.get("target_size", [512, 512])),  # used only if your augmentor needs it
@@ -130,7 +121,8 @@ def run(cfg, cases_sel=None):
     best_dice = 0.0
     for ep in range(1, epochs+1):
         seg_model.train()
-        if phase_head: phase_head.train()
+        if phase_head:
+            phase_head.train()
 
         running = {"seg":0.0, "phase":0.0, "dice":0.0, "n":0}
         for batch in train_loader:

@@ -1,6 +1,6 @@
 # training/dataset.py
 import os, glob
-import cv2
+import cv2, random
 import numpy as np
 from typing import List, Tuple, Optional, Dict
 from glob import glob
@@ -10,8 +10,6 @@ Use this commented for Training Option C) i.e. dual head, segmentation using mas
 """
 
 PHASE_FNAME = "tags.csv"  # expected at <case_root>/metadata/tags.csv
-
-
 
 # ---------- helpers to find roots ------------------------------------------------
 
@@ -191,6 +189,7 @@ class SegPairDataset:
 
         self.pad_rgb = tuple(cfg_train.get("pad_value_rgb", [0,0,0]))
         self.pad_mask= int(cfg_train.get("pad_value_mask", 0))
+        self._aug_p = float(cfg_train.get("p", 1.0)) # top-level gate prob (1.0 = legacy always-augment)
 
         # Collect pairs
         self.samples: List[Tuple[str, Optional[str], bool]] = []
@@ -225,9 +224,13 @@ class SegPairDataset:
             img, msk = _letterbox_pair(img, msk, self.target_size,
                                        self.pad_rgb, self.pad_mask)
 
-        # >>> APPLY TRAIN-TIME AUGMENTOR (paired, deterministic per call) <<<
+        # APPLY TRAIN-TIME AUGMENTOR with a top-level probability gate:
+        # with probability (1 - self._aug_p) return ORIGINAL (no aug);
+        # with probability self._aug_p apply ERM transform as-is.
         if self.transform is not None:
-            img, msk = self.transform(img, msk)   # expects (np.uint8 BGR, mask or None) -> (img, msk)
+            if random.random() < self._aug_p:
+                img, msk = self.transform(img, msk)  # expects (np.uint8 BGR, mask or None) -> (img, msk)
+            # else: keep originals untouched
 
         meta = {
             "image_path": ipath,
