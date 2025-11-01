@@ -11,81 +11,72 @@ The repo provides:
 - **Evaluation (to be extended)**: Dice/IoU, boundary F1, qualitative overlays.
 - **Reproducibility** via `config.yaml`, idempotent steps, and per-step metadata.
 
+---
+## System Architecture
 
+```text
+                     ┌──────────────────────────────────────────────────┐
+                     │     Retinal ERM Surgical Segmentation Pipeline    │
+                     └──────────────────────────────────────────────────┘
 
-## Literature Context & Novelty
+   Raw Surgical Video Frames (frames/)
+                 │
+                 ▼
+┌──────────────────────────────────────┐
+│ Preprocessing                        │
+│  • Frame extraction & deduplication  │
+│  • Resize / letterbox to (H,W)       │
+│  • Optional deblur / denoise         │
+│  • Binary mask generation (Supervisely) │
+└──────────────────────────────────────┘
+                 │
+                 ▼
+┌──────────────────────────────────────┐
+│ Augmentation (train only)            │
+│  • HorizontalFlip, Rotate, Translate │
+│  • Brightness/Contrast, Gamma        │
+│  • Despeckle & Blur variants         │
+│  • Applied with prob p (orig+aug mix)│
+└──────────────────────────────────────┘
+                 │
+                 ▼
+       ┌─────────────────┐
+       │  DataLoader     │
+       │  (CHW tensors)  │
+       └─────────────────┘
+                 │
+                 ▼
+   ┌────────────────────────────────┐
+   │ TransUNet Segmentation Model   │
+   │  • CNN encoder + ViT blocks    │
+   │  • Decoder + skip connections  │
+   └────────────────────────────────┘
+                 │
+                 ▼
+   ┌────────────────────────────────┐
+   │ Training Loop                  │
+   │  • Dice + Focal composite loss │
+   │  • Checkpoints (best.ckpt)     │
+   └────────────────────────────────┘
+                 │
+                 ▼
+   ┌────────────────────────────────┐
+   │ Evaluation & Visualization     │
+   │  • Dice / IoU metrics          │
+   │  • prediction vs. annotation   │
+   │  • augmentation preview panels │
+   └────────────────────────────────┘
+                 │
+                 ▼
+   ┌────────────────────────────────┐
+   │ (Future extension)             │
+   │  • Disease-level prediction    │
+   │  • XAI visualization (SHAP etc.)│
+   └────────────────────────────────┘
 
-## Background
-Surgical video segmentation is an active research field, especially in **laparoscopic and robotic surgery** for tasks such as instrument tracking, tissue segmentation, and workflow recognition.  
-
-
-**Challenges:**
-- Dynamic lighting, reflections, and motion artifacts  
-- Occlusions by surgical instruments  
-- Subtle texture and contrast differences  
-- Limited availability of annotated datasets  
-
-Most established benchmarks focus on **laparoscopic abdominal surgery**, not on **retinal microsurgery**.
+```
 
 ---
-
-### Gaps in Current Research
-- **Pixel-level segmentation of subtle, transparent epiretinal membranes (ERM)** is **rarely addressed**.  
-- Ophthalmology datasets mainly focus on **fundus or OCT imaging**, not **surgical microscope videos**.  
-- Public surgical datasets (Cholec80, EndoVis challenges, CholecTrack20) do **not cover ERM/ILM peeling**.  
-
----
-
-### What This Project Adds
-- First attempt (to our knowledge) at **ERM membrane segmentation in surgical videos**.  
-- Dataset structure includes:  
-  - **ERM/ILM masks**  
-  - **Peeled vs. unpeeled retinal zones**  
-  - **Surgical instruments**  
-  - **Phase-level tags** (injection, flap initiation, peeling, completion)  
-- Incorporates **image enhancement and channel-separation techniques** (CLAHE, unsharp masking, gamma correction, color-channel ratios) to improve membrane visibility.  
-- Provides an **end-to-end pipeline**: frame extraction → deduplication → preprocessing → annotation support → mask generation → training-ready datasets.  
-
----
-
-### Novelty
-- Most surgical video segmentation research emphasizes abdominal/robotic surgeries; **ERM segmentation from retinal surgery video is largely unexplored**.  
-- Our pipeline establishes a **benchmark-style framework** for this underrepresented domain.  
-
-**Potential Impact:**
-- Quantitative evaluation of retinal surgery outcomes  
-- Workflow and phase recognition in ophthalmic surgery  
-- Clinical decision support and training for retinal surgeons  
-
----
-
-### References
-
-#### References (Surgical Video Segmentation)
-1. Twinanda, A. P. et al. (2016). *EndoNet: A Deep Architecture for Recognition Tasks on Laparoscopic Videos*. IEEE TPAMI. [arXiv link](https://arxiv.org/abs/1602.03012)  
-2. Allan, M. et al. (2019). *2017 Robotic Instrument Segmentation Challenge*. [arXiv link](https://arxiv.org/abs/1902.06426)  
-3. Bodenstedt, S. et al. (2018). *Comparative evaluation of instrument segmentation methods in minimally invasive surgery*. IEEE TMI. [arXiv link](https://arxiv.org/abs/1805.02475)  
-4. Ayhan, M. et al. (2024). *Interpretable detection of epiretinal membrane from optical coherence tomography with deep neural networks*. [DOI link](https://doi.org/10.1038/s41598-024-57798-1)  
-5. Rogeria. et al. (2022). *Feature Tracking and Segmentation in Real Time via Deep Learning in Vitreoretinal Surgery: A Platform for Artificial Intelligence-Mediated Surgical Guidance*. [Pubmed Link](https://pubmed.ncbi.nlm.nih.gov/36241132/)  
-6. David. et al. (2025). *The Role of Artificial Intelligence in Epiretinal Membrane Care: A Scoping Review*. [Opthalmology Science Link](https://www.ophthalmologyscience.org/article/S2666-9145%2824%2900225-2/fulltext)  
-
-7. Carlà. et al. (2025). *Smartphone Augmented En-Face Guided Epiretinal Membrane Peeling: A 3D Ngenuity Tool For Customized Treatment*. Retina 45(6):p 1225-1229, June 2025. [Retina Journal Link] (https://journals.lww.com/retinajournal/fulltext/2025/06000/smartphone_augmented_en_face_guided_epiretinal.26.aspx)
-8. Run Zhou. et. al. (2025). *Intraoperative Augmented Reality for Vitreoretinal Surgery Using Edge Computing.* [MDPI Link] (https://www.mdpi.com/2075-4426/15/1/20)
----
-
-#### References (Ophthalmology & Retinal Imaging)
-1. Chinedu. et al. (2023). *CholecTrack20: A Dataset for Multi-Class Multiple Tool Tracking in Laparoscopic Surgery*. [Arxiv Link](https://arxiv.org/html/2312.07352v1)  
-2. Charumathi. et al. (2020). *A deep learning algorithm to detect chronic kidney disease from retinal photographs in community-based populations*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/33328123/)
-3. Guanrong. et al. (2024). *Association of retinal age gap with chronic kidney disease and subsequent cardiovascular disease sequelae: a cross-sectional and longitudinal study from the UK Biobank*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/38989278/)
-4. Bjorn. et al. (2023). *Deep learning algorithms to detect diabetic kidney disease from retinal photographs in multiethnic populations with diabetes*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/37659103/)
-5. Youngmin. et al. (2025). *Diagnosis of Chronic Kidney Disease Using Retinal Imaging and Urine Dipstick Data: Multimodal Deep Learning Approach*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/39924305/)
-6. Yuhe. et al. (2024). *Performance of deep learning for detection of chronic kidney disease from retinal fundus photographs: A systematic review and meta-analysis*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/37671422/)
-7. Onur. et al. (2025). *Automated Detection of Retinal Detachment Using Deep Learning-Based Segmentation on Ocular Ultrasonography Images*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/40014336/)
-8. Murat. et al. (2024). *Interpretable detection of epiretinal membrane from optical coherence tomography with deep neural networks*. [Scientif Reports](https://www.nature.com/articles/s41598-024-57798-1)
-9. Ming. et al. (2024). *OphNet: A Large-Scale Video Benchmark for Ophthalmic Surgical Workflow Understanding*. [Arxiv Link ](https://arxiv.org/html/2406.07471v2)
-
----
-
 
 ## Repository layout
 
@@ -294,7 +285,80 @@ python pipeline.py --config ../config.yaml --cmd split
 > Final dataset = `frames_maskcrop/`, `masks_multiclass/` (and/or `masks_binary/`), plus `splits/*.txt`.
 
 ---
+## Augmentation
+During training, images and masks are processed as follows:
 
+- **Resize (letterbox):** Images and masks are resized to `train.target_size` from `config.yaml` while keeping aspect ratio. This prevents retinal structures from becoming oval.  
+- **Augmentations (applied only to training set):**  
+  - Rotate +6° → Rotates the image and mask slightly (6 degrees clockwise). Helps the model handle small orientation variations.
+  - Scale ×1.03 → Zooms in by 3%. Simulates slight magnification changes from the surgical camera.
+  - Translate 3% → Shifts the image and mask by ~3% of width/height. Mimics small movements of the surgical field.
+  - Color Jitter → Randomly perturbs brightness, contrast, saturation, and hue. Improves robustness to lighting variations.
+  - H-Flip → Flips image and mask horizontally. Helps generalize across mirrored surgical views.    - 
+- **Interpolation:** Bilinear for images, nearest for masks.  
+
+Augmentations are applied **on the fly** in the DataLoader (not pre-saved).
+
+---
+
+### Previewing Augmentations
+We can generate augmentation preview panels to visually check what the model will see:
+
+```bash
+python pipeline.py --config config.yaml --cmd preview_augs --case case1
+
+# This will write panels into:
+<work_root>/<run_id>/<case_id>/train_aug_samples/
+```
+
+Each panel contains:
+- Top row → original image + mask 
+- Bottom row → augmented image + mask
+
+**Example Augmentation Panel**
+
+Below is a visualization of typical augmentations applied during training.
+- ![aug](docs/images/Augment_2.png)
+
+Each sample undergoes random combinations of:
+- Small rotation (±6°)
+- Scale/translation (~3%)
+- Brightness and contrast jitter
+- Horizontal flip
+
+---
+
+### Annotator Previews
+
+To aid clinical annotation, multiple enhanced visualizations are generated:
+- **CLAHE / Unsharp / Gamma corrected** for membrane visibility  
+- **Channel ratios (R/B, G/R)** for contrast enhancement  
+- **Composite pseudo-color maps** for subtle ERM edge detection
+
+Example below
+- ![aug](docs/images/annotator_preview.jpg)
+
+
+---
+
+### Original + Mask Illustration Section
+
+<h5>Example: Original Frame, Annotation, and Mask</h3>
+
+<table>
+<tr>
+  <th>Original Frame</th>
+  <th>Supervisely Annotation</th>
+  <th>Sigle channel Mask</th>
+</tr>
+<tr>
+  <td><img src="docs/images/frame_000024.jpg" height="150" width="250"></td>
+  <td><img src="docs/images/ann_000024.png" height="170" width="250"></td>
+  <td><img src="docs/images/mask_000024.png" height="160" width="250"></td>
+</tr>
+</table>
+
+---
 ## Training (baseline – to be expanded)
 
 ### Dataset Structure
@@ -334,37 +398,6 @@ This metadata can be used for extra supervision or analysis.
 
 ---
 
-### Preprocessing & Augmentation
-During training, images and masks are processed as follows:
-
-- **Resize (letterbox):** Images and masks are resized to `train.target_size` from `config.yaml` while keeping aspect ratio. This prevents retinal structures from becoming oval.  
-- **Augmentations (applied only to training set):**  
-  - Rotate +6° → Rotates the image and mask slightly (6 degrees clockwise). Helps the model handle small orientation variations.
-  - Scale ×1.03 → Zooms in by 3%. Simulates slight magnification changes from the surgical camera.
-  - Translate 3% → Shifts the image and mask by ~3% of width/height. Mimics small movements of the surgical field.
-  - Color Jitter → Randomly perturbs brightness, contrast, saturation, and hue. Improves robustness to lighting variations.
-  - H-Flip → Flips image and mask horizontally. Helps generalize across mirrored surgical views.    - 
-- **Interpolation:** Bilinear for images, nearest for masks.  
-
-Augmentations are applied **on the fly** in the DataLoader (not pre-saved).
-
----
-
-### Previewing Augmentations
-We can generate augmentation preview panels to visually check what the model will see:
-
-```bash
-python pipeline.py --config config.yaml --cmd preview_augs --case case1
-
-# This will write panels into:
-<work_root>/<run_id>/<case_id>/train_aug_samples/
-```
-
-Each panel contains:
-- Top row → original image + mask 
-- Bottom row → augmented image + mask
-
----
 
 ### Training Loop
 
@@ -522,6 +555,81 @@ DATA_ROOT = '/content/drive/MyDrive/retinal_segmentation_data'
 - Keep steps **idempotent**, inputs/outputs explicit, and add a brief docstring to new modules.
 
 ---
+
+
+## Literature Context & Novelty
+
+## Background
+Surgical video segmentation is an active research field, especially in **laparoscopic and robotic surgery** for tasks such as instrument tracking, tissue segmentation, and workflow recognition.  
+
+
+**Challenges:**
+- Dynamic lighting, reflections, and motion artifacts  
+- Occlusions by surgical instruments  
+- Subtle texture and contrast differences  
+- Limited availability of annotated datasets  
+
+Most established benchmarks focus on **laparoscopic abdominal surgery**, not on **retinal microsurgery**.
+
+---
+
+### Gaps in Current Research
+- **Pixel-level segmentation of subtle, transparent epiretinal membranes (ERM)** is **rarely addressed**.  
+- Ophthalmology datasets mainly focus on **fundus or OCT imaging**, not **surgical microscope videos**.  
+- Public surgical datasets (Cholec80, EndoVis challenges, CholecTrack20) do **not cover ERM/ILM peeling**.  
+
+---
+
+### What This Project Adds
+- First attempt (to our knowledge) at **ERM membrane segmentation in surgical videos**.  
+- Dataset structure includes:  
+  - **ERM/ILM masks**  
+  - **Peeled vs. unpeeled retinal zones**  
+  - **Surgical instruments**  
+  - **Phase-level tags** (injection, flap initiation, peeling, completion)  
+- Incorporates **image enhancement and channel-separation techniques** (CLAHE, unsharp masking, gamma correction, color-channel ratios) to improve membrane visibility.  
+- Provides an **end-to-end pipeline**: frame extraction → deduplication → preprocessing → annotation support → mask generation → training-ready datasets.  
+
+---
+
+### Novelty
+- Most surgical video segmentation research emphasizes abdominal/robotic surgeries; **ERM segmentation from retinal surgery video is largely unexplored**.  
+- Our pipeline establishes a **benchmark-style framework** for this underrepresented domain.  
+
+**Potential Impact:**
+- Quantitative evaluation of retinal surgery outcomes  
+- Workflow and phase recognition in ophthalmic surgery  
+- Clinical decision support and training for retinal surgeons  
+
+---
+
+### References
+
+#### References (Surgical Video Segmentation)
+1. Twinanda, A. P. et al. (2016). *EndoNet: A Deep Architecture for Recognition Tasks on Laparoscopic Videos*. IEEE TPAMI. [arXiv link](https://arxiv.org/abs/1602.03012)  
+2. Allan, M. et al. (2019). *2017 Robotic Instrument Segmentation Challenge*. [arXiv link](https://arxiv.org/abs/1902.06426)  
+3. Bodenstedt, S. et al. (2018). *Comparative evaluation of instrument segmentation methods in minimally invasive surgery*. IEEE TMI. [arXiv link](https://arxiv.org/abs/1805.02475)  
+4. Ayhan, M. et al. (2024). *Interpretable detection of epiretinal membrane from optical coherence tomography with deep neural networks*. [DOI link](https://doi.org/10.1038/s41598-024-57798-1)  
+5. Rogeria. et al. (2022). *Feature Tracking and Segmentation in Real Time via Deep Learning in Vitreoretinal Surgery: A Platform for Artificial Intelligence-Mediated Surgical Guidance*. [Pubmed Link](https://pubmed.ncbi.nlm.nih.gov/36241132/)  
+6. David. et al. (2025). *The Role of Artificial Intelligence in Epiretinal Membrane Care: A Scoping Review*. [Opthalmology Science Link](https://www.ophthalmologyscience.org/article/S2666-9145%2824%2900225-2/fulltext)  
+
+7. Carlà. et al. (2025). *Smartphone Augmented En-Face Guided Epiretinal Membrane Peeling: A 3D Ngenuity Tool For Customized Treatment*. Retina 45(6):p 1225-1229, June 2025. [Retina Journal Link] (https://journals.lww.com/retinajournal/fulltext/2025/06000/smartphone_augmented_en_face_guided_epiretinal.26.aspx)
+8. Run Zhou. et. al. (2025). *Intraoperative Augmented Reality for Vitreoretinal Surgery Using Edge Computing.* [MDPI Link] (https://www.mdpi.com/2075-4426/15/1/20)
+---
+
+#### References (Ophthalmology & Retinal Imaging)
+1. Chinedu. et al. (2023). *CholecTrack20: A Dataset for Multi-Class Multiple Tool Tracking in Laparoscopic Surgery*. [Arxiv Link](https://arxiv.org/html/2312.07352v1)  
+2. Charumathi. et al. (2020). *A deep learning algorithm to detect chronic kidney disease from retinal photographs in community-based populations*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/33328123/)
+3. Guanrong. et al. (2024). *Association of retinal age gap with chronic kidney disease and subsequent cardiovascular disease sequelae: a cross-sectional and longitudinal study from the UK Biobank*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/38989278/)
+4. Bjorn. et al. (2023). *Deep learning algorithms to detect diabetic kidney disease from retinal photographs in multiethnic populations with diabetes*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/37659103/)
+5. Youngmin. et al. (2025). *Diagnosis of Chronic Kidney Disease Using Retinal Imaging and Urine Dipstick Data: Multimodal Deep Learning Approach*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/39924305/)
+6. Yuhe. et al. (2024). *Performance of deep learning for detection of chronic kidney disease from retinal fundus photographs: A systematic review and meta-analysis*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/37671422/)
+7. Onur. et al. (2025). *Automated Detection of Retinal Detachment Using Deep Learning-Based Segmentation on Ocular Ultrasonography Images*. [PubMed Link ](https://pubmed.ncbi.nlm.nih.gov/40014336/)
+8. Murat. et al. (2024). *Interpretable detection of epiretinal membrane from optical coherence tomography with deep neural networks*. [Scientif Reports](https://www.nature.com/articles/s41598-024-57798-1)
+9. Ming. et al. (2024). *OphNet: A Large-Scale Video Benchmark for Ophthalmic Surgical Workflow Understanding*. [Arxiv Link ](https://arxiv.org/html/2406.07471v2)
+
+---
+
 
 ## License & Acknowledgements
 
