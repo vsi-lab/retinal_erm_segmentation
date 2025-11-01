@@ -150,7 +150,7 @@ Why this structure?
 ---
 
 ## Tests
-See [tests/README_tests.md](tests/README_tests.md) for detailed testing documentation.
+See [tests/README_tests.md](tests/README_Tests.md) for detailed testing documentation.
 
 
 ## Quickstart
