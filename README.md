@@ -583,9 +583,8 @@ Most established benchmarks focus on **laparoscopic abdominal surgery**, not on 
 ### What This Project Adds
 - First attempt (to our knowledge) at **ERM membrane segmentation in surgical videos**.  
 - Dataset structure includes:  
-  - **ERM/ILM masks**  
-  - **Peeled vs. unpeeled retinal zones**  
-  - **Surgical instruments**  
+  - **ERM masks**  
+  - **Surgical instruments** (forceps, light tool)
   - **Phase-level tags** (injection, flap initiation, peeling, completion)  
 - Incorporates **image enhancement and channel-separation techniques** (CLAHE, unsharp masking, gamma correction, color-channel ratios) to improve membrane visibility.  
 - Provides an **end-to-end pipeline**: frame extraction → deduplication → preprocessing → annotation support → mask generation → training-ready datasets.  
