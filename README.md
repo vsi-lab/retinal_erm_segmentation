@@ -7,16 +7,19 @@ End-to-end pipeline for **retinal surgery image segmentation** (e.g., ERM + inst
 The repo provides:
 
 - **Data prep**: frame extraction (FFmpeg), de-dup (SSIM), blur filter,  Supervisely integration, black-border crop, multi-class → binary masks, case-based splits.
-- **Training (to be extended)**: datasets, baseline models (U-Net/MedSam/TransUNet later), on-the-fly resize/augment.
+- **Training (to be extended)**: datasets, baseline models (U-Net++, DeepLabV3+, TransUNet, and a U-Net baseline), on-the-fly resize/augment.
 - **Evaluation (to be extended)**: Dice/IoU, boundary F1, qualitative overlays.
 - **Reproducibility** via `config.yaml`, idempotent steps, and per-step metadata.
 
 ---
 ## System Architecture
 
+│  • Resize / letterbox to (H,W)       │
+
+
 ```text
                      ┌──────────────────────────────────────────────────┐
-                     │     Retinal ERM Surgical Segmentation Pipeline    │
+                     │     Retinal ERM Surgical Segmentation Pipeline   │
                      └──────────────────────────────────────────────────┘
 
    Raw Surgical Video Frames (frames/)
@@ -24,10 +27,16 @@ The repo provides:
                  ▼
 ┌──────────────────────────────────────┐
 │ Preprocessing                        │
-│  • Frame extraction & deduplication  │
-│  • Resize / letterbox to (H,W)       │
-│  • Optional deblur / denoise         │
-│  • Binary mask generation (Supervisely) │
+│  • Frame extraction                  │
+│  • Frame deduplication               │
+│  • Deblur / denoise                  │
+│  • Image enhancements (CLAHE etc.)   │
+│  • Annotate + greyscale mask         │
+|     generation using Supervisely     │
+│  • Crop black regions (image+mask)   │
+│  • Resize (image+mask)               │
+│  • Metadata file + efficient         │
+|       test/train/val split           │
 └──────────────────────────────────────┘
                  │
                  ▼
@@ -50,6 +59,9 @@ The repo provides:
    │ TransUNet Segmentation Model   │
    │  • CNN encoder + ViT blocks    │
    │  • Decoder + skip connections  │
+   │                                │   
+   │  Train on U-Net++/DeepLabV3+,  │
+   |    U-Net also                  │
    └────────────────────────────────┘
                  │
                  ▼
@@ -278,6 +290,7 @@ python pipeline.py --config config.yaml --cmd preview_augs --case case1
 
 
 ### 5) Splits
+Note : The Split should consider representation of membrane + instruments across splits.
 ```bash
 python pipeline.py --config ../config.yaml --cmd split
 ```
@@ -396,13 +409,17 @@ It may include columns such as:
 
 This metadata can be used for extra supervision or analysis.
 
+
+#### Current Frame Inventory
+- ![aug](docs/images/frame_inventory.png)
+
 ---
 
 
 ### Training Loop
 
 Training is implemented in train.py:
-- Models: UNet (default), extendable (e.g., DeepLabv3+)
+- Models: Unet (baseline), U-Net++, DeepLabV3+, TransUNet
 - Losses:
 - Binary segmentation → BCE + Dice
 - Multi-class segmentation → CE + Dice

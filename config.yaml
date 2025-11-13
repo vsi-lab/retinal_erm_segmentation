@@ -21,15 +21,15 @@ crop_using_masks: true
 
 # Cases/videos to process
 cases:
-  - case_id: "case4"
+  - case_id: "case1"
     video_path: "{data_root}/raw_videos/3.mp4"
     fps: 1
-#  - case_id: "case6"
-#    video_path: "{data_root}/raw_videos/5.mp4"
-#    fps: 1
-#  - case_id: "case7"
-#    video_path: "{data_root}/raw_videos/6.mp4"
-#    fps: 1
+  - case_id: "case2"
+    video_path: "{data_root}/raw_videos/5.mp4"
+    fps: 1
+  - case_id: "case3"
+    video_path: "{data_root}/raw_videos/6.mp4"
+    fps: 1
 
 # Frame extraction settings
 extract:
