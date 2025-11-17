@@ -14,8 +14,6 @@ The repo provides:
 ---
 ## System Architecture
 
-│  • Resize / letterbox to (H,W)       │
-
 
 ```text
                      ┌──────────────────────────────────────────────────┐
@@ -60,8 +58,8 @@ The repo provides:
    │  • CNN encoder + ViT blocks    │
    │  • Decoder + skip connections  │
    │                                │   
-   │  Train on U-Net++/DeepLabV3+,  │
-   |    U-Net also                  │
+   │  Train on U-Net++/Mask2Former, │
+   |    TernausNet also             │
    └────────────────────────────────┘
                  │
                  ▼
@@ -87,6 +85,21 @@ The repo provides:
    └────────────────────────────────┘
 
 ```
+
+---
+
+## Note on Models to train
+
+In order of experiment choice.
+- Unet++ : Gold standard baseline for segmentation. Baseline & First choice.
+- TernausNet (VGG-U-Net): main advantage is the ImageNet pre-trained VGG encoder. This pre-training means the model is already excellent at "object recognition"
+- Mask2Former: These are newer, pure-transformer architectures. They are replacing U-Net in many benchmarks and available on huggingface
+
+These if time permits.
+- TransUnet : 
+- DeepLabV3+ : Available on Huggingface. 
+
+Note : Find them in Huggingface or segmentation-models-pytorch (smp) library.
 
 ---
 
@@ -116,7 +129,7 @@ code/
 ├─ tests/
 │  ├── conftest.py
 │  └── test_config_and_cli.py
-│── .github/
+│── .github/                       # Github based Continuous Integration
     └── workflows/
         └── ci.yml
 ├─ requirements.txt
@@ -258,18 +271,28 @@ cp -a {work_root}/{run_id}/case1/supervisely_export/masks_machine/*       {work_
 
 # Crop using masks (if not done earlier). 
 # This crops color images into frames_maskcrop/ and masks into masks_multiclass_crop/
-python pipeline.py --config config.yaml --cmd maskcrop --case case1
+python pipeline.py --config config.yaml --cmd maskcrop [--case case1]
 
 # Create binary masks (foreground vs background)
-python pipeline.py --config ../config.yaml --cmd binmask --case case1
+python pipeline.py --config config.yaml --cmd binmask [--case case1]
 
-# Generate single metadata file.
-python pipeline.py --config config.yaml --cmd tags --case case1
- it would write {work_root}/{run_id}/{case_id}/metadata/tags.csv
- 
 # resize images + masks
- python pipeline.py --config config.yaml --cmd resize --case case1 
+python pipeline.py --config config.yaml --cmd resize [--case case1] 
    it would write {work_root}/{run_id}/{case_id}/frames_resized & masks_resized 
+
+# Generate per case & Overall metadata file.
+python pipeline.py --config config.yaml --cmd tags 
+   it would write {work_root}/{run_id}/{case_id}/metadata/tags.csv
+                {work_root}/{run_id}/metadata/all_tags.csv
+
+# Generate Split
+python pipeline.py --config config.yaml --cmd split 
+ 
+# Generate Overall Pipeline stats (number of frames with membranes, instruments, surgery phase counts etc) 
+python pipeline.py --config config.yaml --cmd stats  
+   it would write {work_root}/{run_id}/metadata/case_stats.csv
+                  {work_root}/{run_id}/metadata/split_stats.csv 
+
 ```
 
 #### 4b) Image enhancement for annotators
@@ -289,10 +312,48 @@ python pipeline.py --config config.yaml --cmd preview_augs --case case1
 ```
 
 
-### 5) Splits
-Note : The Split should consider representation of membrane + instruments across splits.
+## Dataset Splitting (Train / Val / Test)
+
+We use a strict case-level split:
+all frames from a case belong to exactly one split.
+This prevents leakage between train/val/test and keeps each surgery’s timeline intact.
+
+Splits are defined in config.yaml:
+```
+splits:
+  train: ["case1"]
+  val:   ["case2"]
+  test:  ["case3", "case4", "case5", "case6", "case7"]
+
+```
+Generate Splits
 ```bash
-python pipeline.py --config ../config.yaml --cmd split
+python pipeline.py --config config.yaml --cmd split
+```
+
+Outputs
+```
+<run_root>/splits/
+  ├── train.txt
+  ├── val.txt
+  ├── test.txt
+  └── meta.json
+```
+
+### Example: split_stats.csv (snippet)
+```csv
+split,frames,membrane_frames,tool_frames,dye,flap,peel,complete
+train,450,310,205,40,55,280,75
+val,42,30,18,5,6,26,5
+test,65,48,26,9,11,38,7
+TOTAL,557,388,249,54,72,344,87
+PERCENT,100%,69.6%,44.7%,9.7%,12.9%,61.7%,15.6%
+```
+
+split_stats.csv is generated via:
+
+```
+python pipeline.py --config config.yaml --cmd stats
 ```
 
 > Final dataset = `frames_maskcrop/`, `masks_multiclass/` (and/or `masks_binary/`), plus `splits/*.txt`.

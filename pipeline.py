@@ -11,10 +11,11 @@ from data_utils.crop_using_masks import run as step_maskcrop
 from data_utils.deduplicate_frames import run as step_dedup
 from data_utils.extract_frames import run as step_extract
 from data_utils.generate_binary_masks import run as step_bin
-from data_utils.generate_tags_csv import run as step_tags_csv
 from data_utils.resize_pairs import run as step_resize
 from data_utils.split_train_val_test import run as step_split
 from training.preview_training_augs import run as step_preview_augs
+from data_utils.generate_tags_csv import run as step_tags_csv
+from data_utils.compute_stats import run as step_compute_stats
 # Training steps
 from training.train import run as step_train
 
@@ -123,22 +124,16 @@ def run_dedup(cfg, cases_sel):
 
             )
 
-def run_tags(cfg, cases_sel):
-    for c in cfg["cases"]:
-        if c["case_id"] not in cases_sel:
-            continue
-        paths = step_paths(cfg, c["case_id"])
-        # Input: supervisely_export/ann/*.json
-        ann_dir = os.path.join(paths["base"], "supervisely_export", "ann")
-        out_csv = os.path.join(paths["metadata"], "tags.csv")
-        os.makedirs(paths["metadata"], exist_ok=True)
-        print(f">> [tags] {c['case_id']} {ann_dir} -> {out_csv}")
-        if not cfg.get("dry_run", False):
-            # Optional custom classes can be read from cfg["tags"]["class_flags"] if you add it
-            step_tags_csv(
-                case_root=paths["base"],
-                out_csv=out_csv,
-            )
+
+def run_stats(cfg):
+    run_root = os.path.join(cfg["work_root"], cfg["run_id"])
+    print(f">> [stats] {run_root}")
+    step_compute_stats(cfg)
+
+
+def run_tags(cfg, cases_sel=None):
+    run_root = os.path.join(cfg["work_root"], cfg["run_id"])
+    step_tags_csv(run_root, cfg)
 
 def run_crop(cfg, cases_sel):
     for c in cfg["cases"]:
@@ -202,7 +197,7 @@ def run_bin(cfg, cases_sel):
                 in_dir=multiclass_dir,
                 out_dir=paths["masks_binary"],
                 meta_path=os.path.join(paths["metadata"], "binary_masks.json"),
-                allow_overwrite=cfg.get("binmask", {}).get("allow_overwrite", False),
+                allow_overwrite=cfg.get("allow_overwrite", False),
                 allow_append_to_existing = cfg.get("binmask", {}).get("allow_append_to_existing", False)
             )
 
@@ -283,7 +278,7 @@ def run_train(cfg):
 def main():
     ap = argparse.ArgumentParser(description="Retinal segmentation preprocessing pipeline")
     ap.add_argument("--config", default="config.yaml", help="Path to config.yaml")
-    ap.add_argument("--cmd", choices=["extract", "dedup", "crop", "maskcrop", "binmask", "resize", "split", "tags", "previews","preview_augs","train","all"], required=True)
+    ap.add_argument("--cmd", choices=["extract", "dedup", "crop", "maskcrop", "binmask", "resize", "split", "tags", "stats", "previews","preview_augs","train","all"], required=True)
     ap.add_argument("--case", action="append", help="Process only these case_id(s). Can repeat.")
     ap.add_argument("--run_id", default=None)
     ap.add_argument("--work_root", default=None)
@@ -324,6 +319,8 @@ def main():
         run_previews(cfg, cases_sel)
     if args.cmd in ("resize","all"):
         run_resize(cfg, cases_sel)
+    if args.cmd in ("stats","all"):
+        run_stats(cfg)
     if args.cmd == "preview_augs":
         run_training_previews(cfg, cases_sel)
     if args.cmd == "train":

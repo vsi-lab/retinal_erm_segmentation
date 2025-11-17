@@ -42,6 +42,7 @@ def _cfg_val(cfg, path, default):
         cur = cur[k]
     return cur
 
+
 def _ensure_bgr_u8(img):
     if img is None:
         return None
@@ -448,6 +449,7 @@ def run(cfg, cases_sel):
                 continue
             p_msk = _guess_mask_path_from_roots(p_img, frames_root, masks_root)
             msk = cv2.imread(p_msk, cv2.IMREAD_UNCHANGED) if p_msk else None
+
 
             panel, rows = _panel_for(cfg, img, msk)
             base = os.path.splitext(os.path.basename(p_img))[0]
