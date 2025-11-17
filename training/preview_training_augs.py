@@ -1,16 +1,14 @@
+# training/preview_training_augs.py
+# Lock-step preview of the *exact* training augmentations.
+# - Imports LightAugmentor from training/augments.py
+# - Respects data selection toggles in config.yaml
+# - Deterministic per-op tiles; one row per op: [image | mask]
+# - Saves either one tall strip or a multi-row grid (configurable)
 
-
-import os
-from glob import glob
-
-import cv2
-import numpy as np
-
-from data_utils.file_utils import prepare_output_dir
 
 """
-# To run 
- python pipeline.py --config config.yaml --cmd preview_augs --case case1
+# To run
+ python pipeline.py --config config.yaml --cmd preview_augs
 
 # This will write panels into:
 <work_root>/<run_id>/training/aug_previews/
@@ -23,446 +21,446 @@ Augmentation notes
 	•	H-Flip → Flips image and mask horizontally. Helps generalize across mirrored surgical views.
 """
 
-# Preferred search order
-PREF_COLOR_DIRS = ["frames_resized", "frames_maskcrop", "frames_cropped", "frames_dedup", "frames_raw"]
-PREF_MASK_DIRS  = ["masks_resized",  "masks_multiclass_crop", "masks_multiclass", "masks_binary"]
+import os, cv2, random
+import numpy as np
+from glob import glob
+
+# === Import the SAME augmentor used in training ===
+from training.augments import LightAugmentor
+
+from data_utils.file_utils import prepare_output_dir
+
+# ---------------- Config helpers ----------------
 
 
-# ======= preview layout knobs (can also be read from cfg) =======
-DEF_HEADER_H = 26          # pixels for the label strip
-DEF_COL_GAP  = 16          # gap between image and mask within a row
-DEF_ROW_GAP  = 10          # gap between rows
-
-def _cfg_val(cfg, path, default):
-    # tiny helper: dot-lookup in dict
-    cur = cfg
-    for k in path.split('.'):
+def _cfg(d, *keys, default=None):
+    cur = d
+    for k in keys:
         if not isinstance(cur, dict) or k not in cur:
             return default
         cur = cur[k]
     return cur
 
+def _pv(d, k, default=None):
+    return _cfg(d, "preview_augs", k, default=default)
 
-def _ensure_bgr_u8(img):
-    if img is None:
-        return None
-    if img.dtype != np.uint8:
-        img = cv2.convertScaleAbs(img)
-    if img.ndim == 2:
-        img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-    return img
+# ---------------- Data roots --------------------
 
-def _pad_to_size(img, w, h):
-    img = _ensure_bgr_u8(img)
-    ih, iw = img.shape[:2]
-    # fit inside (w,h) keeping aspect
-    scale = min(w / iw, h / ih)
-    rw, rh = max(1, int(iw * scale)), max(1, int(ih * scale))
-    img = cv2.resize(img, (rw, rh), interpolation=cv2.INTER_AREA)
-    # center pad
-    top  = (h - rh) // 2
-    bot  = h - rh - top
-    left = (w - rw) // 2
-    right = w - rw - left
-    return cv2.copyMakeBorder(img, top, bot, left, right, cv2.BORDER_CONSTANT, value=(0, 0, 0))
-
-def _header_strip(text, width, height, color=(0, 255, 0)):
-    strip = np.zeros((height, width, 3), np.uint8)
-    cv2.putText(strip, text, (8, height - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv2.LINE_AA)
-    return strip
-
-def _tile_with_header(img, label, tile_w, tile_h, header_h, cfg=None, is_mask=False):
-    # optional dark-border crop BEFORE fitting inside tile
-    if _cfg_val(cfg or {}, "preview_augs.crop_dark_borders", True):
-        thr = int(_cfg_val(cfg or {}, "preview_augs.crop_thresh", 12))
-        mar = int(_cfg_val(cfg or {}, "preview_augs.crop_margin", 6))
-        img = _tight_crop(img, thresh=thr, margin=mar)
-
-    # body area height after header
-    body_h = tile_h - header_h
-    body   = _pad_to_size(img, tile_w, body_h)
-    head   = _header_strip(label, tile_w, header_h,
-                           color=tuple(_cfg_val(cfg or {}, "preview_augs.label_color", [0,255,0])))
-    return cv2.vconcat([head, body])
-
-def _row(img, msk, label, cfg=None, tile_w=640, tile_h=640, col_gap=16, header_h=26):
-    # build two tiles (image + mask) with identical size and a fixed gap between them
-    li = _tile_with_header(_ensure_bgr_u8(img), label, tile_w, tile_h, header_h, cfg)
-    lm = _tile_with_header(_mask_vis(msk, cfg), f"{label} (mask)", tile_w, tile_h, header_h, cfg)
-    gap = np.zeros((tile_h, col_gap, 3), np.uint8)
-    return cv2.hconcat([li, gap, lm])
-
-def _panel_for(cfg, img, msk):
-    # layout params (overridable in config)
-    header_h = int(_cfg_val(cfg, "preview_augs.header_h", DEF_HEADER_H))
-    col_gap  = int(_cfg_val(cfg, "preview_augs.col_gap",  DEF_COL_GAP))
-    row_gap  = int(_cfg_val(cfg, "preview_augs.row_gap",  DEF_ROW_GAP))
-
-    # choose a comfortable tile size based on the original image
-    ih, iw = img.shape[:2]
-    tile_w = min(640, max(320, iw))  # clamp into [320..640]
-    tile_h = min(640, max(320, ih))
-
-    rows_imgs = []
-    # header row
-    rows_imgs.append(_row(img, msk, "Original", cfg, tile_w, tile_h, col_gap, header_h))
-
-    # deterministic, labeled variants from config
-    for name, fn, kwargs in _build_ops_from_cfg(cfg):
-        i2, m2 = fn(img, msk, **kwargs)
-        rows_imgs.append(_row(i2, m2, name, cfg, tile_w, tile_h, col_gap, header_h))
-
-    # add a uniform vertical gap between rows, then vconcat
-    if len(rows_imgs) > 1:
-        g = np.zeros((row_gap, rows_imgs[0].shape[1], 3), np.uint8)
-        stacked = [rows_imgs[0]]
-        for r in rows_imgs[1:]:
-            # make sure widths match exactly
-            if r.shape[1] != stacked[-1].shape[1]:
-                r = _pad_to_size(r, stacked[-1].shape[1], r.shape[0])
-            stacked.extend([g, r])
-        panel = cv2.vconcat(stacked)
-    else:
-        panel = rows_imgs[0]
-
-    return panel, rows_imgs
-
-
-# ------------------------------------------------------------------------------------
-# Small config helpers
-# ------------------------------------------------------------------------------------
-def _cfg_pv(cfg, key, default=None):
-    return cfg.get("preview_augs", {}).get(key, default)
+PREF_FRAME_DIRS = ["frames_resized", "frames_maskcrop", ]
+PREF_MASK_DIRS  = ["masks_resized", "masks_multiclass_crop"]
 
 def _case_dir(cfg, case_id):
     return os.path.join(cfg["work_root"], cfg["run_id"], case_id)
 
-def _build_ops_from_cfg(cfg):
-    """Translate config rows -> list[(label, fn, kwargs)]."""
-    mapping = {
-        "rotate":    _rotate_pair,
-        "scale":     _scale_pair,
-        "translate": _translate_pair,
-        "jitter":    _jitter_img_only,
-        "hflip":     _hflip_pair,
-    }
-    rows_cfg = _cfg_pv(cfg, "rows", []) or []
-    ops = []
-    for row in rows_cfg:
-        name = row.get("name", row.get("op", "aug"))
-        op   = row.get("op")
-        fn   = mapping.get(op)
-        if not fn:
-            continue
-        kwargs = {k: v for k, v in row.items() if k not in ("name", "op")}
-        ops.append((name, fn, kwargs))
-    return ops
+def _pick_dir(root, candidates):
+    for d in candidates:
+        p = os.path.join(root, d)
+        if os.path.isdir(p) and any(os.scandir(p)):
+            return p
+    return None
 
-# ------------------------------------------------------------------------------------
-# Label / mask visualization
-# ------------------------------------------------------------------------------------
-def _put_label(img, text, pos=(12, 28)):
-    if img is None:
-        return None
-    cv2.putText(img, text, pos, cv2.FONT_HERSHEY_SIMPLEX,
-                2.6, (0, 255, 0), 3, cv2.LINE_AA)
-    return img
+def _choose_roots(cfg, case_root):
+    prefer_resized = bool(_pv(cfg, "prefer_resized", True))
+    use_maskcrop   = bool(_cfg(cfg, "train", "use_maskcrop", default = True))
 
-def _mask_vis(msk, cfg=None):
-    """
-    Robust mask preview renderer.
-
-    Modes:
-      - "binary_any": show any non-zero label as white (membrane will show).
-      - "index_color": colorize each class ID via a LUT for clear per-class view.
-      - "grayscale_rescale": min-max normalize IDs -> 0..255 grayscale.
-
-    Also supports optional dilation to make thin structures visible.
-    """
-    if msk is None:
-        return np.zeros((32, 32, 3), np.uint8)
-
-    pv = (cfg or {}).get("preview_augs", {})
-    mp = pv.get("mask_preview", {}) if isinstance(pv, dict) else {}
-
-    mode = mp.get("mode", "binary_any")  # "binary_any" | "index_color" | "grayscale_rescale"
-    dilate_px = int(mp.get("dilate_px", 3))
-
-    # ---- get a single-channel label image (uint8) ----
-    if msk.ndim == 3:
-        # If it's already a colorized PNG, convert to label-ish gray.
-        # Heuristic: if it looks near-binary (unique in {0,255}), keep that.
-        unique_vals = np.unique(msk.reshape(-1, msk.shape[-1]), axis=0)
-        if msk.shape[2] == 3:
-            gray = cv2.cvtColor(msk, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = msk[..., 0].copy()
-    else:
-        gray = msk.copy()
-
-    if gray.dtype != np.uint8:
-        gray = cv2.convertScaleAbs(gray)
-
-    # ---- render by mode ----
-    if mode == "index_color":
-        # map small integer IDs -> RGB colors
-        # default palette: 0=black, 1=cyan, 2=yellow, 3=magenta, 4=green, 5=red
-        default_colors = [
-            (0, 0, 0),       # 0 background (BGR)
-            (255, 255, 0),   # 1 -> cyan  (BGR)
-            (0, 255, 255),   # 2 -> yellow
-            (255, 0, 255),   # 3 -> magenta (membrane by default)
-            (0, 255, 0),     # 4 -> green
-            (0, 0, 255),     # 5 -> red
-        ]
-        colors = mp.get("class_colors", default_colors)
-        # build a LUT up to max label
-        max_lab = int(gray.max())
-        lut = np.zeros((max_lab + 1, 3), np.uint8)
-        for i in range(max_lab + 1):
-            lut[i] = colors[i] if i < len(colors) else (128, 128, 128)
-        vis = lut[gray]  # (H,W,3)
-    elif mode == "grayscale_rescale":
-        mn, mx = int(gray.min()), int(gray.max())
-        if mx > mn:
-            vis = cv2.convertScaleAbs(gray, alpha=255.0 / (mx - mn), beta=-255.0 * mn / (mx - mn))
-        else:
-            vis = np.zeros_like(gray, np.uint8)
-        vis = cv2.cvtColor(vis, cv2.COLOR_GRAY2BGR)
-    else:
-        # "binary_any": show any non-zero as white (membrane won’t disappear)
-        binm = (gray > 0).astype(np.uint8) * 255
-        vis = cv2.cvtColor(binm, cv2.COLOR_GRAY2BGR)
-
-    # Optional dilation to thicken thin masks for visibility ONLY IN PREVIEW
-    if dilate_px > 0:
-        kernel = np.ones((dilate_px, dilate_px), np.uint8)
-        vis = cv2.dilate(vis, kernel, iterations=1)
-
-    return vis
-
-# ------------------------------------------------------------------------------------
-# Paired, mask-safe deterministic transforms (for preview)
-# ------------------------------------------------------------------------------------
-def _rotate_pair(img, msk, deg=6):
-    h, w = img.shape[:2]
-    M = cv2.getRotationMatrix2D((w / 2, h / 2), deg, 1.0)
-    img2 = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_LINEAR,
-                          borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
-    msk2 = None if msk is None else cv2.warpAffine(msk, M, (w, h), flags=cv2.INTER_NEAREST,
-                                                   borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    return img2, msk2
-
-def _scale_pair(img, msk, scale=1.03):
-    h, w = img.shape[:2]
-    nw, nh = int(w * scale), int(h * scale)
-    img2 = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
-    msk2 = None if msk is None else cv2.resize(msk, (nw, nh), interpolation=cv2.INTER_NEAREST)
-
-    # center-crop/pad back to original
-    def center_to(orig_h, orig_w, arr, pad_val):
-        h2, w2 = arr.shape[:2]
-        if h2 >= orig_h and w2 >= orig_w:
-            y0 = (h2 - orig_h) // 2
-            x0 = (w2 - orig_w) // 2
-            return arr[y0:y0 + orig_h, x0:x0 + orig_w]
-        top = (orig_h - h2) // 2
-        bot = orig_h - h2 - top
-        left = (orig_w - w2) // 2
-        right = orig_w - w2 - left
-        return cv2.copyMakeBorder(arr, top, bot, left, right,
-                                  cv2.BORDER_CONSTANT, value=pad_val)
-
-    img2 = center_to(h, w, img2, (0, 0, 0))
-    if msk2 is not None:
-        msk2 = center_to(h, w, msk2, 0)
-    return img2, msk2
-
-def _translate_pair(img, msk, frac=0.02):
-    """Shift right/down by a fraction of width/height (keeps size)."""
-    h, w = img.shape[:2]
-    dx, dy = int(w * frac), int(h * frac)
-    M = np.float32([[1, 0, dx], [0, 1, dy]])
-    img2 = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_LINEAR,
-                          borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
-    msk2 = None if msk is None else cv2.warpAffine(msk, M, (w, h), flags=cv2.INTER_NEAREST,
-                                                   borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    return img2, msk2
-
-def _hflip_pair(img, msk):
-    return cv2.flip(img, 1), (None if msk is None else cv2.flip(msk, 1))
-
-def _jitter_img_only(img, msk, b=0.10, c=0.10, s=0.10, h=0.05):
-    """Brightness/contrast/saturation/hue jitter on image only; mask untouched."""
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV).astype(np.float32)
-    hsv[:, :, 2] = np.clip(hsv[:, :, 2] * (1.0 + b), 0, 255)   # brightness
-    hsv[:, :, 1] = np.clip(hsv[:, :, 1] * (1.0 + s), 0, 255)   # saturation
-    out = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
-    out = cv2.convertScaleAbs(out, alpha=(1.0 + c), beta=0)    # contrast-ish
-    return out, msk
-
-# ------------------------------------------------------------------------------------
-# Directory picking and name mapping
-# ------------------------------------------------------------------------------------
-def _guess_frame_root(case_root, prefer_resized=True):
-    frames = [os.path.join(case_root, d) for d in PREF_COLOR_DIRS]
-    masks  = [os.path.join(case_root, d) for d in PREF_MASK_DIRS]
+    # frames root
+    frame_order = list(PREF_FRAME_DIRS)
+    if use_maskcrop:
+        # bias maskcrop ahead of generic cropped/dedup/raw
+        frame_order = ["frames_maskcrop"] + [d for d in frame_order if d != "frames_maskcrop"]
     if prefer_resized:
-        # keep order; frames_resized/masks_resized already first
-        pass
-    frames = [p for p in frames if os.path.isdir(p) and any(os.scandir(p))]
-    masks  = [p for p in masks  if os.path.isdir(p) and any(os.scandir(p))]
-    return (frames[0] if frames else None), (masks[0] if masks else None)
+        frame_order = ["frames_resized"] + [d for d in frame_order if d != "frames_resized"]
+    frames_root = _pick_dir(case_root, frame_order)
 
-def _guess_mask_path_from_roots(img_path, frames_root, masks_root):
+    # masks root
+    mask_order = list(PREF_MASK_DIRS)
+    if use_maskcrop:
+        mask_order = ["masks_multiclass_crop"] + [d for d in mask_order if d != "masks_multiclass_crop"]
+    if prefer_resized:
+        mask_order = ["masks_resized"] + [d for d in mask_order if d != "masks_resized"]
+    masks_root = _pick_dir(case_root, mask_order)
+
+    return frames_root, masks_root
+
+def _guess_mask_path_from_roots(p_img, frames_root, masks_root):
     if not masks_root:
         return None
-    name = os.path.splitext(os.path.basename(img_path))[0]
-    # strip dbg_ if present
-    if name.startswith("dbg_"):
-        name = name[4:]
+    base = os.path.splitext(os.path.basename(p_img))[0]
+    if base.startswith("dbg_"):   # tolerate debug prefix
+        base = base[4:]
     for ext in (".png", ".jpg", ".jpeg"):
-        p = os.path.join(masks_root, name + ext)
+        p = os.path.join(masks_root, base + ext)
         if os.path.isfile(p):
             return p
     return None
 
-def _pad_to_width(img, width):
-    """Right-pad to given width with black to make rows equal width for vconcat."""
-    img = _ensure_bgr_u8(img)
-    h, w = img.shape[:2]
-    if w == width:
-        return img
-    if w < width:
-        pad = width - w
-        return cv2.copyMakeBorder(img, 0, 0, 0, pad, cv2.BORDER_CONSTANT, value=(0, 0, 0))
-    # if wider (shouldn’t happen), clip
-    return img[:, :width]
+# ---------------- Resize / letterbox ------------
 
-def _resize_tile_keep_h(tile, max_w=None):
-    """Shrink tile by width (keep aspect). Use INTER_AREA for downscale quality."""
-    if tile is None or not max_w or tile.shape[1] <= max_w:
-        return tile
-    h, w = tile.shape[:2]
-    new_w = int(max_w)
-    new_h = int(round(h * (new_w / float(w))))
-    return cv2.resize(tile, (new_w, new_h), interpolation=cv2.INTER_AREA)
+def _letterbox(img, dst_hw, pad_color):
+    """Keep aspect ratio; pad to dst size."""
+    H, W = img.shape[:2]
+    th, tw = dst_hw
+    scale = min(tw / W, th / H)
+    nw, nh = int(round(W * scale)), int(round(H * scale))
+    resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    top = (th - nh) // 2; bottom = th - nh - top
+    left = (tw - nw) // 2; right  = tw - nw - left
+    return cv2.copyMakeBorder(resized, top, bottom, left, right,
+                              borderType=cv2.BORDER_CONSTANT, value=pad_color)
 
-def _strip_multi_columns(tiles, cols=3, pad=8, max_w=None, bg=(0,0,0)):
+def _ensure_size_pair(cfg, img, msk):
+    """If we didn't use pre-resized folders, mimic training's letterbox to target_size."""
+    prefer_resized = bool(_pv(cfg, "prefer_resized", True))
+    if prefer_resized:
+        return img, msk  # already aligned by *_resized folders
+    target = _cfg(cfg, "train", "target_size", default=[512, 512])
+    th, tw = int(target[0]), int(target[1])
+    img2 = _letterbox(img, (th, tw), (0,0,0))
+    ms2  = None
+    if msk is not None:
+        if msk.ndim == 2:  # single-channel labels
+            ms2 = _letterbox(msk, (th, tw), 0)
+        else:
+            # multi-channel (rare for masks), pad each channel then stack
+            chans = []
+            for c in range(msk.shape[2]):
+                chans.append(_letterbox(msk[...,c], (th, tw), 0))
+            ms_np = np.stack(chans, axis=2)
+            ms2 = ms_np
+    return img2, ms2
+
+# --------------- Mask visualization -----------
+
+_DEFAULT_CLASS_COLORS = {
+    # id -> BGR
+    0: (0, 0, 0),          # background
+    1: (255, 255, 255),    # ERM (white)
+    2: (255, 255, 255),    # tool A (white)
+    3: (255, 255, 255),    # tool B (white)
+}
+
+def _class_colors_from_cfg(cfg):
+    # config can optionally provide class_colors: {id: [B,G,R]}
+    cc = _pv(cfg, "class_colors", None)
+    if not cc:
+        return dict(_DEFAULT_CLASS_COLORS)
+    out = {}
+    for k, v in cc.items():
+        try:
+            kid = int(k)
+            out[kid] = tuple(int(x) for x in v)
+        except Exception:
+            pass
+    return out or dict(_DEFAULT_CLASS_COLORS)
+
+def _mask_vis(msk, cfg):
+    """Render mask for preview: 'binary_any' or 'index_color'."""
+    if msk is None:
+        return np.zeros((32, 32, 3), np.uint8)
+    pv_mode = _pv(cfg, "mask_preview", {}).get("mode", None)
+    dilate_px = int(_pv(cfg, "mask_preview", {}).get("dilate_px", 0))
+
+    if msk.ndim == 3 and msk.shape[2] == 3:
+        gray = cv2.cvtColor(msk, cv2.COLOR_BGR2GRAY)
+    else:
+        gray = msk if msk.ndim == 2 else msk[...,0]
+
+    if pv_mode is None:
+        # Backward compat: support old 'binarize: true/false'
+        if _pv(cfg, "mask_preview", {}).get("binarize", True):
+            pv_mode = "binary_any"
+        else:
+            pv_mode = "index_color"
+
+    if pv_mode == "binary_any":
+        binm = (gray > 0).astype(np.uint8) * 255
+        if dilate_px > 0:
+            binm = cv2.dilate(binm, np.ones((dilate_px, dilate_px), np.uint8), 1)
+        return cv2.cvtColor(binm, cv2.COLOR_GRAY2BGR)
+
+    # index_color
+    vis = np.zeros((gray.shape[0], gray.shape[1], 3), np.uint8)
+    colors = _class_colors_from_cfg(cfg)
+    for cls_id, bgr in colors.items():
+        if cls_id == 0:
+            continue
+        mask = (gray == cls_id)
+        if dilate_px > 0:
+            mask = cv2.dilate(mask.astype(np.uint8), np.ones((dilate_px, dilate_px), np.uint8), 1).astype(bool)
+        vis[mask] = bgr
+    return vis
+
+# --------------- Labeling & layout -----------
+
+def _put_label(img, text, y=18):
+    cv2.putText(img, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0,255,0), 2, cv2.LINE_AA)
+    return img
+
+def _row(img, msk, label, cfg):
+    li = _put_label(img.copy(), label)
+    lm = _put_label(_mask_vis(msk, cfg), f"{label} (mask)")
+    # ensure same height for concat
+    if li.shape[0] != lm.shape[0]:
+        h = li.shape[0]
+        lm = cv2.resize(lm, (int(lm.shape[1]*h/lm.shape[0]), h), interpolation=cv2.INTER_NEAREST)
+    return cv2.hconcat([li, lm])
+
+def _to_grid(panels, cols, gap=8, bg=(0,0,0)):
+    if not panels:
+        return None
+    h = max(p.shape[0] for p in panels)
+    w = max(p.shape[1] for p in panels)
+    row_w = cols * w + (cols - 1) * gap
+    rows = int(np.ceil(len(panels) / cols))
+    grid_h = rows * h + (rows - 1) * gap
+    canvas = np.zeros((grid_h, row_w, 3), np.uint8)
+    canvas[:] = bg
+    for i, p in enumerate(panels):
+        r = i // cols; c = i % cols
+        y = r * (h + gap)
+        x = c * (w + gap)
+        if p.shape[0] != h or p.shape[1] != w:
+            p = cv2.resize(p, (w, h), interpolation=cv2.INTER_NEAREST)
+        canvas[y:y+h, x:x+w] = p
+    return canvas
+
+# --------------- Build ops from config -------
+
+def _ops_from_config(cfg):
+    """Create one LightAugmentor per row so the code path matches training."""
+    rows = _pv(cfg, "rows", None)
+    aug_cfg = _cfg(cfg, "train", "augment", default={})
+    ops = []
+    _j = _cfg(cfg, "train", "augment", "jitter", default=None)
+    if _j is None:
+        _j = [0.1, 0.1, 0.1, 0.05] if _cfg(cfg, "train", "do_color_jitter", default=False) else [0.0, 0.0, 0.0, 0.0]
+
+    if rows:
+        # Each row is a dict: {name, op, ...params}
+        for row in rows:
+
+            name = row.get("name", row.get("op", "aug"))
+            op   = row.get("op", "").lower()
+            # Build a LightAugmentor with only that op enabled
+            if op == "rotate":
+                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                                     rotate_deg=float(row.get("deg", aug_cfg.get("rotate_deg", 0))),
+                                     scale_range=(1.0, 1.0),
+                                     translate_frac=0.0,
+                                     jitter=tuple(_j),
+                                     hflip_prob=0.0)
+            elif op == "scale":
+                s = float(row.get("scale", 1.0))
+                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                                     rotate_deg=0.0,
+                                     scale_range=(s, s),
+                                     translate_frac=0.0,
+                                     jitter=tuple(_j),
+                                     hflip_prob=0.0)
+            elif op == "translate":
+                f = float(row.get("frac", 0.0))
+                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                                     rotate_deg=0.0,
+                                     scale_range=(1.0, 1.0),
+                                     translate_frac=f,
+                                     jitter=tuple(_j),
+                                     hflip_prob=0.0)
+            elif op == "jitter":
+                # LightAugmentor reads its own jitter deltas from constructor if supported
+                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                                     rotate_deg=0.0,
+                                     scale_range=(1.0, 1.0),
+                                     translate_frac=0.0,
+                                     jitter=tuple(_j),
+                                     hflip_prob=0.0)
+            elif op == "hflip":
+                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                                     rotate_deg=0.0,
+                                     scale_range=(1.0, 1.0),
+                                     translate_frac=0.0,
+                                     jitter=tuple(_j),
+                                     hflip_prob=1.0)  # force flip
+            else:
+                continue
+            ops.append((name, aug))
+        return ops
+
+    # Fallback: derive rows from training augment config
+    R = float(aug_cfg.get("rotate_deg", 0))
+    S_lo, S_hi = [float(x) for x in aug_cfg.get("scale_range", (1.0, 1.0))]
+    T = float(aug_cfg.get("translate_frac", 0.0))
+    jitter = aug_cfg.get("jitter", [0.1, 0.1, 0.1, 0.05])
+    ops = []
+    if R > 0:
+        ops.append((f"Rotate ±{int(R)}°", LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                                                        rotate_deg=R, scale_range=(1.0,1.0),
+                                                        translate_frac=0.0, jitter=tuple(_j), hflip_prob=0.0)))
+    if S_lo != 1.0 or S_hi != 1.0:
+        mid = 0.5*(S_lo + S_hi)
+        ops.append((f"Scale ×{mid:.2f}", LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                                                        rotate_deg=0.0, scale_range=(mid, mid),
+                                                        translate_frac=0.0, jitter=tuple(_j), hflip_prob=0.0)))
+    if T > 0:
+        ops.append((f"Translate {int(100*T)}%", LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                                                                rotate_deg=0.0, scale_range=(1.0,1.0),
+                                                                translate_frac=T, jitter=tuple(_j), hflip_prob=0.0)))
+    ops.append(("Color Jitter", LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                                               rotate_deg=0.0, scale_range=(1.0,1.0),
+                                               translate_frac=0.0, jitter=tuple(_j),
+                                                hflip_prob=0.0)))
+    if float(aug_cfg.get("hflip_prob", 0.0)) > 0.0:
+        ops.append(("H-Flip", LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                                             rotate_deg=0.0, scale_range=(1.0,1.0),
+                                             translate_frac=0.0, jitter=tuple(_j), hflip_prob=1.0)))
+    return ops
+
+# --------------- Core preview ------------------
+
+def _uniform_size(imgs, size=None):
+    """Resize all tiles to the same (h, w) to satisfy h/vconcat."""
+    if not imgs:
+        return imgs, (0, 0)
+    if size is None:
+        # pick the smallest tile to avoid upscaling
+        h = min(im.shape[0] for im in imgs)
+        w = min(im.shape[1] for im in imgs)
+    else:
+        h, w = size
+    out = []
+    for im in imgs:
+        if im.shape[:2] != (h, w):
+            im = cv2.resize(im, (w, h), interpolation=cv2.INTER_NEAREST)
+        out.append(im)
+    return out, (h, w)
+
+def _grid_from_tiles(tiles, rows, cols):
+    """Build a rows×cols grid using hconcat/vconcat."""
+    tiles, (h, w) = _uniform_size(tiles)
+    # pad to fill grid
+    while len(tiles) < rows * cols:
+        tiles.append(np.zeros((h, w, 3), np.uint8))
+    lines = []
+    for r in range(rows):
+        line = cv2.hconcat(tiles[r*cols:(r+1)*cols])
+        lines.append(line)
+    return cv2.vconcat(lines)
+
+def _panel_for(cfg, img, msk):
+    """Build rows: one LightAugmentor per op (deterministic)."""
+    panels = []
+
+    # Header (Original)
+    base_img, base_msk = _ensure_size_pair(cfg, img, msk)
+    panels.append(_row(base_img, base_msk, "Original", cfg))
+
+    # Deterministic sequence
+    random.seed(123); np.random.seed(123)
+    for name, aug in _ops_from_config(cfg):
+        # LightAugmentor is expected to be mask-safe (INTER_NEAREST inside)
+        ai, am = aug(base_img.copy(), None if base_msk is None else base_msk.copy())
+        panels.append(_row(ai, am, name, cfg))
+
+    # Compose either a vertical strip or a grid
+    if _pv(cfg, "one_strip", False):
+        panels.append(_row(base_img.copy(), None, None, cfg))
+        strip = cv2.vconcat(panels)
+        return strip
+
+    # return _to_grid(panels, cols=cols, gap=gap)
+    return _compose_panel_from_tiles(cfg, panels)
+
+def _make_grid(tiles, rows=2, cols=3, gap=6, bg=(0,0,0)):
     """
-    tiles: list of HxWx3 tiles (each tile already has [image|mask] side-by-side with a label).
-    Arrange into N rows × 'cols' columns, keeping one final image (a 'strip').
+    Arrange HxWx3 BGR tiles into a rows×cols grid with 'gap' pixels of spacing.
+    Tiles can have different widths; heights will be normalized.
     """
+    import numpy as np, cv2
     if not tiles:
         return None
-    # 1) optionally shrink tiles to max_w
-    tiles = [_resize_tile_keep_h(t, max_w) for t in tiles]
 
-    # 2) group per row
-    rows = [tiles[i:i+cols] for i in range(0, len(tiles), cols)]
+    # Normalize all tiles to the max height (keep aspect ratio)
+    H = max(t.shape[0] for t in tiles)
+    norm = []
+    for t in tiles:
+        if t.shape[0] != H:
+            new_w = int(round(t.shape[1] * (H / t.shape[0])))
+            t = cv2.resize(t, (new_w, H), interpolation=cv2.INTER_NEAREST)
+        norm.append(t)
 
-    # 3) equalize heights within each row and hconcat
-    row_imgs = []
-    for rtiles in rows:
-        # target height = min height (to avoid upscaling)
-        tgt_h = min(t.shape[0] for t in rtiles)
-        r_resized = [cv2.resize(t, (int(t.shape[1] * (tgt_h / t.shape[0])), tgt_h),
-                                interpolation=cv2.INTER_AREA) for t in rtiles]
-        # insert horizontal padding
-        if pad > 0 and len(r_resized) > 1:
-            pads = [np.full((tgt_h, pad, 3), bg, dtype=np.uint8) for _ in range(len(r_resized)-1)]
-            row = r_resized[0]
-            for t, p in zip(r_resized[1:], pads):
-                row = cv2.hconcat([row, p, t])
-        else:
-            row = cv2.hconcat(r_resized)
-        row_imgs.append(row)
+    # Pad to rows*cols with blanks so vconcat works
+    need = rows * cols
+    if len(norm) < need:
+        blank_w = max(t.shape[1] for t in norm)
+        norm += [np.full((H, blank_w, 3), bg, np.uint8)] * (need - len(norm))
+    norm = norm[:need]
 
-    # 4) vconcat with vertical padding
-    if pad > 0 and len(row_imgs) > 1:
-        max_w = max(r.shape[1] for r in row_imgs)
-        # pad rows to same width
-        row_padded = []
-        for r in row_imgs:
-            if r.shape[1] < max_w:
-                delta = max_w - r.shape[1]
-                rightpad = np.full((r.shape[0], delta, 3), bg, dtype=np.uint8)
-                r = cv2.hconcat([r, rightpad])
-            row_padded.append(r)
-        pads_v = [np.full((pad, max_w, 3), bg, dtype=np.uint8) for _ in range(len(row_padded)-1)]
-        strip = row_padded[0]
-        for r, p in zip(row_padded[1:], pads_v):
-            strip = cv2.vconcat([strip, p, r])
-    else:
-        strip = cv2.vconcat(row_imgs) if len(row_imgs) > 1 else row_imgs[0]
+    # Build each row with horizontal gaps
+    hsp = np.full((H, gap, 3), bg, np.uint8)
+    row_strips, max_row_w = [], 0
+    for r in range(rows):
+        seg = norm[r*cols:(r+1)*cols]
+        strip = seg[0]
+        for t in seg[1:]:
+            strip = cv2.hconcat([strip, hsp, t])
+        row_strips.append(strip)
+        max_row_w = max(max_row_w, strip.shape[1])
 
-    return strip
+    # Right-pad rows so vconcat is valid
+    padded = []
+    for s in row_strips:
+        if s.shape[1] < max_row_w:
+            pad = np.full((H, max_row_w - s.shape[1], 3), bg, np.uint8)
+            s = cv2.hconcat([s, pad])
+        padded.append(s)
 
-
-def _tight_crop(img, thresh=12, margin=6):
-    """
-    Preview-only: remove dark vignette so labels sit closer to the retina.
-    Keeps a small margin. If nothing bright is found, returns original.
-    """
-    if img is None:
-        return None
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    mask = (gray > thresh).astype(np.uint8)
-    ys, xs = np.where(mask > 0)
-    if ys.size == 0 or xs.size == 0:
-        return img
-    y0, y1 = ys.min(), ys.max()
-    x0, x1 = xs.min(), xs.max()
-    y0 = max(0, y0 - margin); y1 = min(img.shape[0]-1, y1 + margin)
-    x0 = max(0, x0 - margin); x1 = min(img.shape[1]-1, x1 + margin)
-    return img[y0:y1+1, x0:x1+1]
+    vsp = np.full((gap, max_row_w, 3), bg, np.uint8)
+    panel = padded[0]
+    for s in padded[1:]:
+        panel = cv2.vconcat([panel, vsp, s])
+    return panel
 
 
-# ------------------------------------------------------------------------------------
-# Public entry point
-# ------------------------------------------------------------------------------------
+def _compose_panel_from_tiles(cfg, tiles):
+    """Read grid settings from YAML and compose a single grid image."""
+    pv   = cfg.get("preview_augs", {})
+    grid = pv.get("grid", {})
+    rows = int(grid.get("rows", 2))
+    cols = int(grid.get("cols", 3))
+    gap  = int(grid.get("gap_px", 6))
+    return _make_grid(tiles, rows=rows, cols=cols, gap=gap)
+# --------------- Public entry ------------------
+
 def run(cfg, cases_sel):
-    # one_strip   = bool(_cfg_pv(cfg, "one_strip", False))
-    # scale_up    = float(_cfg_pv(cfg, "scale_up", 1.0))
-    prefer_resz = bool(_cfg_pv(cfg, "prefer_resized", True))
-    max_images_per_case = cfg.get("preview_augs", {}).get('max_images_per_case', 6)
     save_root = os.path.join(cfg["work_root"], cfg["run_id"], "training", "aug_previews")
     prepare_output_dir(save_root, allow_overwrite=True, step_name="preview_augs")
-
-    for c in cfg["cases"]:
-        if c["case_id"] not in cases_sel:
+    max_images_per_case = _cfg(cfg, "max_images_per_case", default=6)
+    for case in cfg["cases"]:
+        case_id = case["case_id"]
+        if cases_sel and case_id not in cases_sel:
             continue
-
-        case_root = _case_dir(cfg, c["case_id"])
-        frames_root, masks_root = _guess_frame_root(case_root, prefer_resized=prefer_resz)
+        case_root = _case_dir(cfg, case_id)
+        frames_root, masks_root = _choose_roots(cfg, case_root)
         if not frames_root:
             continue
 
-        imgs = sorted(
-            glob(os.path.join(frames_root, "*.jpg")) +
-            glob(os.path.join(frames_root, "*.png"))
-        )[:max_images_per_case]
+        # Collect images
+        imgs = sorted(glob(os.path.join(frames_root, "*.jpg")) + glob(os.path.join(frames_root, "*.png")))
+        imgs = imgs[:max_images_per_case] if max_images_per_case else imgs
 
         for p_img in imgs:
-            img = cv2.imread(p_img)
+            img = cv2.imread(p_img, cv2.IMREAD_COLOR)
             if img is None:
                 continue
             p_msk = _guess_mask_path_from_roots(p_img, frames_root, masks_root)
             msk = cv2.imread(p_msk, cv2.IMREAD_UNCHANGED) if p_msk else None
 
+            panel = _panel_for(cfg, img, msk)
 
-            panel, rows = _panel_for(cfg, img, msk)
+            # Optional upscaling for readability
+            scale = float(_pv(cfg, "scale_up", 1.0))
+            if scale != 1.0:
+                panel = cv2.resize(panel, None, fx=scale, fy=scale, interpolation=cv2.INTER_NEAREST)
+
             base = os.path.splitext(os.path.basename(p_img))[0]
-
-            cols = int(_cfg_pv(cfg, "cols", 3))
-            tile_maxw = int(_cfg_pv(cfg, "tile_max_w", 420))
-            pad_px = 8
-            # strip = _strip_multi_columns(rows, cols=cols, pad=pad_px, max_w=tile_maxw)
-            strip = _strip_multi_columns(rows, cols=cols, pad=4, max_w=tile_maxw)
-            # final readability scaling
-            scale_up = float(_cfg_pv(cfg, "scale_up", 1.4))
-            if scale_up != 1.0:
-                strip = cv2.resize(strip, None, fx=scale_up, fy=scale_up, interpolation=cv2.INTER_NEAREST)
-
-            out_path = os.path.join(save_root, f"{c['case_id']}_{base}.png")
-            cv2.imwrite(out_path, strip)
+            out_path = os.path.join(save_root, f"{case_id}_{base}.png")
+            cv2.imwrite(out_path, panel)

@@ -138,28 +138,16 @@ train_prep:
 
 preview_augs:
   prefer_resized: true
-#  one_strip: true         # still one file per frame
-  cols: 3                 # how many tiles per row in the strip
-  tile_max_w: 320         # shrink each tile before layout (keeps PNG small)
-#  scale_up: 1.3           # final upscaling for readability (optional)
   max_images_per_case: 30
 
-  # tighten tiles by removing dark borders (preview only)
-  header_h: 26          # label strip height (reduces “gap above retina”)
-  col_gap: 16           # gap between image and mask tiles
-  row_gap: 10           # vertical spacing between rows
-  label_color: [0, 255, 0]
-  crop_dark_borders: false
-  crop_thresh: 12
-  crop_margin: 6
-
-  # label placement
-  label_pos: [10, 22]  # x, y in pixels
+  grid:
+    rows: 2
+    cols: 3
+    gap_px: 6
 
   mask_preview:
     dilate_px: 0 # 2
     mode: binary_any
-#    mode: index_color
     # optional: override class colors (in BGR)
     class_colors:
       - [0, 0, 0]        # 0 background
