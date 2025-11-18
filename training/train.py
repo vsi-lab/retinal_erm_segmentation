@@ -197,9 +197,6 @@ def _qual_dump(out_dir, step, logits, gts, rgbs, class_names, thr_list=None):
       rgbs:   [B, 3, H, W] in [0,1] or [0,255]
     """
     os.makedirs(out_dir, exist_ok=True)
-    import cv2
-    import numpy as np
-    import torch
 
     with torch.no_grad():
         B, C, H, W = logits.shape
@@ -254,7 +251,9 @@ def _qual_dump(out_dir, step, logits, gts, rgbs, class_names, thr_list=None):
         palette = _class_palette(class_names)
 
         for i in range(B):
-            img = rgb[i].copy()
+            # img = rgb[i].copy()
+            img_rgb = rgb[i].copy()  # (H,W,3) RGB
+            img = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)  # -> BGR for cv2
             gt_i = gt[i]
             pr_i = pr[i]
 
@@ -266,6 +265,7 @@ def _qual_dump(out_dir, step, logits, gts, rgbs, class_names, thr_list=None):
             for c in range(C):
                 thr = thr_vals[c]
                 pred_bin = (pr_i[c] >= thr).astype(np.uint8)
+                pred_bin = cv2.morphologyEx(pred_bin, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
                 gt_bin   = (gt_i[c] > 0).astype(np.uint8)
 
                 # Dice for legend (ignore empty/empty -> 1.0)
@@ -318,7 +318,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
     print(f"Using device: {device}")
 
     use_binary = bool(t.get("use_binary_masks", False))
-    class_names = [t.get("binary_class_name", "ERM")] if use_binary else ["ERM", "Forceps", "Light tool"]
+    class_names = [t.get("binary_class_name", "ERM")] if use_binary else t.get("class_names")
     out_ch = 1 if use_binary else len(class_names)
 
     # Data
@@ -443,6 +443,12 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                     loss = dice_loss(seg_logits, gts) + _bce_logits(seg_logits, gts, bce_pos_w) #+ bce(seg_logits, gts)
                     loss.backward()
                     opt.step()
+
+            if step == 0:
+                with torch.no_grad():
+                    sums = {name: float(gts[:, i].sum().item()) for i, name in enumerate(class_names)}
+                print("[sanity] GT channel sums:", sums)
+
 
             tloss += float(loss.item()); tnum += 1
             if (ep % max(1, int(t.get("qualitative_every", 1))) == 0) and (step % 50 == 0):

@@ -170,11 +170,12 @@ train:
   use_binary_masks: false       # true => train only ERM (1-channel); false => multi-head (ERM, Forceps, Light tool)
   binary_class_name: "ERM"      # which class to keep when use_binary_masks=true
 
+  class_names: ["ERM", "Forceps", "Light tool"]        # canonical order used everywhere
   # If masks are indexed (paletted) PNGs, define index map (background is implicit 0)
   class_index_map:
     "ERM": 1
-    "Forceps": 2
-    "Light tool": 3
+    "Light tool": 2
+    "Forceps": 3
 
   # Optional phase labels (Track C) — must match tags.csv 'phase' values
   phase_labels: ["dye injection", "flap initiation", "peeling progression", "completion"]

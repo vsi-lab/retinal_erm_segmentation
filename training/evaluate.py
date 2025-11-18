@@ -74,7 +74,7 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 6) -> Dict[str, flo
     """
     t = cfg["train"]
     use_binary = bool(t.get("use_binary_masks", False))
-    class_names = [t.get("binary_class_name","ERM")] if use_binary else ["ERM","Forceps","Light tool"]
+    class_names = [t.get("binary_class_name","ERM")] if use_binary else t.get("class_names")
     out_ch = 1 if use_binary else len(class_names)
     erm_idx = 0 if use_binary else class_names.index("ERM")
 

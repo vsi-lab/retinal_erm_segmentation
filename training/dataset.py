@@ -1,4 +1,5 @@
 # training/dataset.py
+import logging
 import os, cv2, numpy as np
 from typing import List, Tuple, Dict, Optional
 import torch
@@ -81,9 +82,10 @@ class SegPairDataset(Dataset):
         self.for_val = for_val
 
         # class map and channels
-        cimap = tcfg.get("class_index_map", {"ERM":1,"Forceps":2,"Light tool":3})
-        self.class_names = ["ERM","Forceps","Light tool"]
-        self.class_ids = [cimap[n] for n in self.class_names]
+        cimap = tcfg.get("class_index_map")
+        if (cimap is None): raise ValueError("Class index map must be specified")
+        self.class_names = tcfg.get("class_names")
+        self.class_ids = [int(cimap[n]) for n in self.class_names]
         if self.use_binary:
             bin_name = tcfg.get("binary_class_name", "ERM")
             self.class_names = [bin_name]
@@ -169,7 +171,7 @@ class SegPairDataset(Dataset):
             # If mask is RGB/palette PNG, reduce to index map deterministically
             msk_idx = cv2.cvtColor(msk_raw, cv2.COLOR_BGR2GRAY)
             # (optional) log once per run instead of print-spamming:
-            # logging.warning("Mask not grayscale at %s; converted via cvtColor", mp)
+            logging.warning("Mask not grayscale at %s; converted via cvtColor", mp)
         else:
             msk_idx = msk_raw
 
@@ -180,6 +182,12 @@ class SegPairDataset(Dataset):
         else:
             H, W = img.shape[:2]
             msk = _to_one_hot(msk_idx, self.class_ids, H, W)  # ensures (H,W,K)
+
+        # tiny guard to catch bad exports or wrong maps
+        vals = set(np.unique(msk_idx).tolist())
+        allowed = {0} | set(self.class_ids)
+        if not vals.issubset(allowed):
+            print(f"WARN: unexpected mask IDs {sorted(vals - allowed)} in {mp} (allowed {sorted(allowed)})")
 
         # --- Augment (must preserve alignment) ---
         if self.transform is not None:
@@ -204,7 +212,7 @@ class SegPairDataset(Dataset):
             "image_path": ip
         }
 
-def build_augmentor_from_cfg(cfg: Dict, for_val: bool, target_sz: Tuple) -> Optional[LightAugmentor]:
+def build_augmentor_from_cfg(cfg: Dict, for_val: bool, target_sz: Tuple[int, int]) -> Optional[LightAugmentor]:
     if (target_sz is None) or (target_sz[0] is None) or (target_sz[1] is None): raise ValueError("target_sz and target_sz[0] and target_sz[1] are required")
     tcfg = cfg["train"]
     acfg = tcfg.get("augment", {})
