@@ -1,9 +1,3 @@
-# training/augments.py
-from typing import Tuple
-
-import cv2
-import numpy as np
-
 """
 Augmentation notes
 	•	Rotate +6° → Rotates the image and mask slightly (6 degrees clockwise). Helps the model handle small orientation variations.
@@ -13,103 +7,97 @@ Augmentation notes
 	•	H-Flip → Flips image and mask horizontally. Helps generalize across mirrored surgical views.
 """
 
-def _affine(img, msk, M, dsize):
-    # Border = black; masks use NEAREST
-    im = cv2.warpAffine(img, M, dsize, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    mm = cv2.warpAffine(msk, M, dsize, flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
-    return im, mm
+import cv2
+import numpy as np
+from typing import Tuple, Optional
+
+def _rot_mat(w, h, deg):
+    return cv2.getRotationMatrix2D((w/2.0, h/2.0), deg, 1.0)
+
+def _warp(img, M, shape, interp, border_val):
+    return cv2.warpAffine(img, M, (shape[1], shape[0]),
+                          flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=border_val)
+
+def _center_pad_or_crop(arr, H, W, pad_val):
+    h, w = arr.shape[:2]
+    if h >= H and w >= W:
+        y0 = (h - H)//2; x0 = (w - W)//2
+        return arr[y0:y0+H, x0:x0+W]
+    top = (H - h)//2; bot = H - h - top
+    left = (W - w)//2; right = W - w - left
+    return cv2.copyMakeBorder(arr, top, bot, left, right, cv2.BORDER_CONSTANT, value=pad_val)
 
 class LightAugmentor:
     """
-    Aspect-preserving, mask-safe augmentations:
-      - small rotate
-      - mild scale / translate
-      - optional H-flip
-      - photometric jitter (b,c,s,h) on image ONLY
+    Geometry on both image/mask, photometric on image only.
+    Matches your preview ops/params.
     """
     def __init__(self,
-                 target_size: Tuple[int,int],
-                 rotate_deg=8,
-                 scale_range=(0.97, 1.03),
-                 translate_frac=0.02,
-                 hflip_prob=0.0,
-                 jitter=(0.1, 0.1, 0.1, 0.05)):
+                 target_size: Tuple[int, int],
+                 rotate_deg: int = 8,
+                 scale_range: Tuple[float, float] = (0.97, 1.03),
+                 translate_frac: float = 0.02,
+                 hflip_prob: float = 0.0,
+                 jitter: Tuple[float, float, float, float] = (0.10, 0.10, 0.10, 0.05)):
         self.H, self.W = target_size
-        self.rotate_deg = float(rotate_deg)
-        self.scale_range = scale_range
-        self.translate_frac = translate_frac
-        self.hflip_prob = float(hflip_prob)
-        self.jitter = jitter
+        self.max_rot = rotate_deg
+        self.scale_min, self.scale_max = scale_range
+        self.tfrac = translate_frac
+        self.hflip_p = hflip_prob
+        self.j_b, self.j_c, self.j_s, self.j_h = jitter
 
-    def __call__(self, img, msk):
-        H, W = img.shape[:2]
-        cx, cy = W * 0.5, H * 0.5
+    def _letterbox(self, img, msk):
+        """Keep aspect, pad to (H,W)."""
+        h, w = img.shape[:2]
+        scale = min(self.W / w, self.H / h)
+        nw, nh = int(round(w * scale)), int(round(h * scale))
+        img_r = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+        msk_r = None
+        if msk is not None:
+            interp = cv2.INTER_NEAREST if msk.ndim == 2 else cv2.INTER_NEAREST
+            msk_r = cv2.resize(msk, (nw, nh), interpolation=interp)
+        img_out = _center_pad_or_crop(img_r, self.H, self.W, (0, 0, 0))
+        msk_out = _center_pad_or_crop(msk_r, self.H, self.W, 0) if msk is not None else None
+        return img_out, msk_out
 
-        # geometric
-        ang = np.random.uniform(-self.rotate_deg, self.rotate_deg)
-        scl = np.random.uniform(self.scale_range[0], self.scale_range[1])
-        tx = np.random.uniform(-self.translate_frac, self.translate_frac) * W
-        ty = np.random.uniform(-self.translate_frac, self.translate_frac) * H
+    def _geom(self, img, msk):
+        deg = np.random.uniform(-self.max_rot, self.max_rot)
+        sc  = np.random.uniform(self.scale_min, self.scale_max)
+        dx  = int(self.W * self.tfrac * np.random.uniform(-1, 1))
+        dy  = int(self.H * self.tfrac * np.random.uniform(-1, 1))
 
-        M = cv2.getRotationMatrix2D((cx, cy), ang, scl)
-        M[:, 2] += (tx, ty)
-        img, msk = _affine(img, msk, M, (W, H))
+        # rotation + scale
+        M = _rot_mat(self.W, self.H, deg)
+        M[:, :2] *= sc
+        M[:, 2] += [dx, dy]
 
-        # horizontal flip (optional)
-        if np.random.rand() < self.hflip_prob:
-            img = cv2.flip(img, 1)
-            msk = cv2.flip(msk, 1)
+        img2 = _warp(img, M, (self.H, self.W), cv2.INTER_LINEAR, (0,0,0))
+        msk2 = None
+        if msk is not None:
+            msk2 = _warp(msk, M, (self.H, self.W), cv2.INTER_NEAREST, 0)
 
-        # photometric jitter on image (keep mask untouched)
-        b_delta, c_delta, s_delta, h_delta = self.jitter
-        # brightness / contrast
-        alpha = 1.0 + np.random.uniform(-c_delta, c_delta)
-        beta  = 255.0 * np.random.uniform(-b_delta, b_delta)
-        img = cv2.convertScaleAbs(img, alpha=alpha, beta=beta)
+        # optional hflip
+        if np.random.rand() < self.hflip_p:
+            img2 = cv2.flip(img2, 1)
+            if msk2 is not None: msk2 = cv2.flip(msk2, 1)
+        return img2, msk2
 
-        # saturation / hue (convert to HSV)
+    def _jitter(self, img):
+        # brightness/contrast/saturation in HSV + a light contrast scale
         hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV).astype(np.float32)
-        hsv[:,:,1] *= (1.0 + np.random.uniform(-s_delta, s_delta))
-        hsv[:,:,0] += (180.0 * np.random.uniform(-h_delta, h_delta))
-        hsv[:,:,1] = np.clip(hsv[:,:,1], 0, 255)
-        hsv[:,:,0] = np.mod(hsv[:,:,0], 180.0)
-        img = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
-
-        return img, msk
-
-    # ---------- deterministic single-effect variants for preview ----------
-    def demo_variants(self, img, msk):
-        """Return a list of (label, img_aug, msk_aug) each showcasing ONE effect."""
-        H, W = img.shape[:2]
-        cx, cy = W * 0.5, H * 0.5
-        out = []
-
-        # Rotate
-        M = cv2.getRotationMatrix2D((cx, cy),  +self.rotate_deg, 1.0)
-        out.append(("Rotate", *_affine(img, msk, M, (W, H))))
-
-        # Scale
-        M = cv2.getRotationMatrix2D((cx, cy), 0.0, self.scale_range[1])
-        out.append(("Scale+", *_affine(img, msk, M, (W, H))))
-
-        # Translate
-        tx = self.translate_frac * W
-        ty = self.translate_frac * H
-        M = np.float32([[1,0,tx],[0,1,ty]])
-        out.append(("Translate", *_affine(img, msk, M, (W, H))))
-
-        # H-Flip (shown regardless of prob since this is preview)
-        out.append(("H-Flip", cv2.flip(img,1), cv2.flip(msk,1)))
-
-        # Photometric (fix deltas to show effect)
-        b_delta, c_delta, s_delta, h_delta = self.jitter
-        alpha = 1.0 + c_delta
-        beta  = 255.0 * b_delta
-        jimg = cv2.convertScaleAbs(img, alpha=alpha, beta=beta)
-        hsv = cv2.cvtColor(jimg, cv2.COLOR_BGR2HSV).astype(np.float32)
-        hsv[:,:,1] *= (1.0 + s_delta)
-        hsv[:,:,0] += (180.0 * h_delta)
-        hsv[:,:,1] = np.clip(hsv[:,:,1], 0, 255); hsv[:,:,0] = np.mod(hsv[:,:,0], 180.0)
-        jimg = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
-        out.append(("Photometric", jimg, msk.copy()))
+        hsv[:,:,2] = np.clip(hsv[:,:,2]*(1.0 + np.random.uniform(-self.j_b, self.j_b)), 0, 255)
+        hsv[:,:,1] = np.clip(hsv[:,:,1]*(1.0 + np.random.uniform(-self.j_s, self.j_s)), 0, 255)
+        out = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
+        alpha = 1.0 + np.random.uniform(-self.j_c, self.j_c)
+        out = cv2.convertScaleAbs(out, alpha=alpha, beta=0)
+        # hue light tweak (approx via HSV shift)
         return out
+
+    def __call__(self, img, msk=None):
+        # 1) letterbox to target
+        img, msk = self._letterbox(img, msk)
+        # 2) geometry
+        img, msk = self._geom(img, msk)
+        # 3) photometric (image only)
+        img = self._jitter(img)
+        return img, msk

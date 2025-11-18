@@ -39,7 +39,7 @@ def _cfg(d, *keys, default=None):
         if not isinstance(cur, dict) or k not in cur:
             return default
         cur = cur[k]
-    return cur
+    return default if cur is None else cur
 
 def _pv(d, k, default=None):
     return _cfg(d, "preview_augs", k, default=default)
@@ -113,7 +113,7 @@ def _ensure_size_pair(cfg, img, msk):
     prefer_resized = bool(_pv(cfg, "prefer_resized", True))
     if prefer_resized:
         return img, msk  # already aligned by *_resized folders
-    target = _cfg(cfg, "train", "target_size", default=[512, 512])
+    target = _cfg(cfg, "resize", "target_size", default=None)
     th, tw = int(target[0]), int(target[1])
     img2 = _letterbox(img, (th, tw), (0,0,0))
     ms2  = None
@@ -153,42 +153,42 @@ def _class_colors_from_cfg(cfg):
             pass
     return out or dict(_DEFAULT_CLASS_COLORS)
 
-def _mask_vis(msk, cfg):
-    """Render mask for preview: 'binary_any' or 'index_color'."""
+
+def _mask_vis(msk, cfg=None):
+    """Turn a (H,W) or (H,W,1/3) mask into a 3-ch preview image.
+
+    If binarize=True → Otsu threshold. If False → keep levels; normalize to 0..255 if possible.
+    Optional dilation for thicker preview edges.
+    """
+    cfg = cfg or {}
+    pv = cfg.get("preview_augs", {})
+    mp = pv.get("mask_preview", {})
+    binarize = bool(mp.get("binarize", True))
+    dilate_px = int(mp.get("dilate_px", 0))
+
     if msk is None:
-        return np.zeros((32, 32, 3), np.uint8)
-    pv_mode = _pv(cfg, "mask_preview", {}).get("mode", None)
-    dilate_px = int(_pv(cfg, "mask_preview", {}).get("dilate_px", 0))
+        return np.zeros((10, 10, 3), np.uint8)
 
     if msk.ndim == 3 and msk.shape[2] == 3:
         gray = cv2.cvtColor(msk, cv2.COLOR_BGR2GRAY)
     else:
-        gray = msk if msk.ndim == 2 else msk[...,0]
+        gray = msk if msk.ndim == 2 else msk[..., 0]
 
-    if pv_mode is None:
-        # Backward compat: support old 'binarize: true/false'
-        if _pv(cfg, "mask_preview", {}).get("binarize", True):
-            pv_mode = "binary_any"
-        else:
-            pv_mode = "index_color"
+    gray = gray.astype(np.uint8)
 
-    if pv_mode == "binary_any":
-        binm = (gray > 0).astype(np.uint8) * 255
-        if dilate_px > 0:
-            binm = cv2.dilate(binm, np.ones((dilate_px, dilate_px), np.uint8), 1)
-        return cv2.cvtColor(binm, cv2.COLOR_GRAY2BGR)
+    if binarize:
+        _, gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    else:
+        # preserve multi-level info if any; normalize if range > 0
+        gmin, gmax = int(gray.min()), int(gray.max())
+        if gmax > gmin:
+            gray = cv2.normalize(gray, None, 0, 255, cv2.NORM_MINMAX)
+        # else keep as-is (could be all zeros for empty mask)
 
-    # index_color
-    vis = np.zeros((gray.shape[0], gray.shape[1], 3), np.uint8)
-    colors = _class_colors_from_cfg(cfg)
-    for cls_id, bgr in colors.items():
-        if cls_id == 0:
-            continue
-        mask = (gray == cls_id)
-        if dilate_px > 0:
-            mask = cv2.dilate(mask.astype(np.uint8), np.ones((dilate_px, dilate_px), np.uint8), 1).astype(bool)
-        vis[mask] = bgr
-    return vis
+    if dilate_px > 0:
+        gray = cv2.dilate(gray, np.ones((dilate_px, dilate_px), np.uint8), iterations=1)
+
+    return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
 # --------------- Labeling & layout -----------
 
@@ -196,14 +196,62 @@ def _put_label(img, text, y=18):
     cv2.putText(img, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0,255,0), 2, cv2.LINE_AA)
     return img
 
-def _row(img, msk, label, cfg):
-    li = _put_label(img.copy(), label)
-    lm = _put_label(_mask_vis(msk, cfg), f"{label} (mask)")
-    # ensure same height for concat
-    if li.shape[0] != lm.shape[0]:
-        h = li.shape[0]
-        lm = cv2.resize(lm, (int(lm.shape[1]*h/lm.shape[0]), h), interpolation=cv2.INTER_NEAREST)
-    return cv2.hconcat([li, lm])
+
+def _row(img, msk, label, cfg=None):
+    """Compose one labeled row: [image | mask] with a small label band on top."""
+    cfg = cfg or {}
+    def _cfg(d, *keys, default=None):
+        cur = d
+        for k in keys:
+            if cur is None or not isinstance(cur, dict):
+                return default
+            cur = cur.get(k)
+        return default if cur is None else cur
+
+    band_h = int(_cfg(cfg, "preview_augs", "label_band_px", default=28))
+    gap_px = int(_cfg(cfg, "preview_augs", "label_gap_px", default=6))
+
+    # image tile with label
+    img_tile = img.copy()
+    if band_h > 0:
+        band = np.zeros((band_h, img_tile.shape[1], 3), np.uint8)
+        cv2.putText(band, label, (8, band_h - 8),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
+        img_tile = cv2.vconcat([band, img_tile])
+
+    # mask tile with label (visualized)
+    msk_vis = _mask_vis(msk, cfg)
+    if msk_vis.shape[:2] != img.shape[:2]:
+        msk_vis = cv2.resize(msk_vis, (img.shape[1], img.shape[0]),
+                             interpolation=cv2.INTER_NEAREST)
+    if band_h > 0:
+        band2 = np.zeros((band_h, msk_vis.shape[1], 3), np.uint8)
+        cv2.putText(band2, f"{label} (mask)", (8, band_h - 8),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
+        msk_tile = cv2.vconcat([band2, msk_vis])
+    else:
+        msk_tile = msk_vis
+
+    # equalize heights, preserve aspect
+    H = max(img_tile.shape[0], msk_tile.shape[0])
+    if img_tile.shape[0] != H:
+        img_tile = cv2.resize(img_tile, (int(img_tile.shape[1] * H / img_tile.shape[0]), H),
+                              interpolation=cv2.INTER_LINEAR)
+    if msk_tile.shape[0] != H:
+        msk_tile = cv2.resize(msk_tile, (int(msk_tile.shape[1] * H / msk_tile.shape[0]), H),
+                              interpolation=cv2.INTER_NEAREST)
+
+    gap = np.zeros((H, gap_px, 3), np.uint8)
+    return cv2.hconcat([img_tile, gap, msk_tile])
+
+# def _row(img, msk, label, cfg):
+#     li = _put_label(img.copy(), label)
+#     lm = _put_label(_mask_vis(msk, cfg), f"{label} (mask)")
+#     # ensure same height for concat
+#     if li.shape[0] != lm.shape[0]:
+#         h = li.shape[0]
+#         lm = cv2.resize(lm, (int(lm.shape[1]*h/lm.shape[0]), h), interpolation=cv2.INTER_NEAREST)
+#     return cv2.hconcat([li, lm])
 
 def _to_grid(panels, cols, gap=8, bg=(0,0,0)):
     if not panels:
@@ -243,7 +291,7 @@ def _ops_from_config(cfg):
             op   = row.get("op", "").lower()
             # Build a LightAugmentor with only that op enabled
             if op == "rotate":
-                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "resize", "target_size", default = None)),
                                      rotate_deg=float(row.get("deg", aug_cfg.get("rotate_deg", 0))),
                                      scale_range=(1.0, 1.0),
                                      translate_frac=0.0,
@@ -251,7 +299,7 @@ def _ops_from_config(cfg):
                                      hflip_prob=0.0)
             elif op == "scale":
                 s = float(row.get("scale", 1.0))
-                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "resize", "target_size", default = None)),
                                      rotate_deg=0.0,
                                      scale_range=(s, s),
                                      translate_frac=0.0,
@@ -259,7 +307,7 @@ def _ops_from_config(cfg):
                                      hflip_prob=0.0)
             elif op == "translate":
                 f = float(row.get("frac", 0.0))
-                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "resize", "target_size", default = None)),
                                      rotate_deg=0.0,
                                      scale_range=(1.0, 1.0),
                                      translate_frac=f,
@@ -267,14 +315,14 @@ def _ops_from_config(cfg):
                                      hflip_prob=0.0)
             elif op == "jitter":
                 # LightAugmentor reads its own jitter deltas from constructor if supported
-                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "resize", "target_size", default = None)),
                                      rotate_deg=0.0,
                                      scale_range=(1.0, 1.0),
                                      translate_frac=0.0,
                                      jitter=tuple(_j),
                                      hflip_prob=0.0)
             elif op == "hflip":
-                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+                aug = LightAugmentor(target_size=tuple(_cfg(cfg, "resize", "target_size", default = None)),
                                      rotate_deg=0.0,
                                      scale_range=(1.0, 1.0),
                                      translate_frac=0.0,
@@ -292,24 +340,24 @@ def _ops_from_config(cfg):
     jitter = aug_cfg.get("jitter", [0.1, 0.1, 0.1, 0.05])
     ops = []
     if R > 0:
-        ops.append((f"Rotate ±{int(R)}°", LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+        ops.append((f"Rotate ±{int(R)}°", LightAugmentor(target_size=tuple(_cfg(cfg, "resize", "target_size", default = None)),
                                                         rotate_deg=R, scale_range=(1.0,1.0),
                                                         translate_frac=0.0, jitter=tuple(_j), hflip_prob=0.0)))
     if S_lo != 1.0 or S_hi != 1.0:
         mid = 0.5*(S_lo + S_hi)
-        ops.append((f"Scale ×{mid:.2f}", LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+        ops.append((f"Scale ×{mid:.2f}", LightAugmentor(target_size=tuple(_cfg(cfg, "resize", "target_size", default = None)),
                                                         rotate_deg=0.0, scale_range=(mid, mid),
                                                         translate_frac=0.0, jitter=tuple(_j), hflip_prob=0.0)))
     if T > 0:
-        ops.append((f"Translate {int(100*T)}%", LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+        ops.append((f"Translate {int(100*T)}%", LightAugmentor(target_size=tuple(_cfg(cfg, "resize", "target_size", default = None)),
                                                                 rotate_deg=0.0, scale_range=(1.0,1.0),
                                                                 translate_frac=T, jitter=tuple(_j), hflip_prob=0.0)))
-    ops.append(("Color Jitter", LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+    ops.append(("Color Jitter", LightAugmentor(target_size=tuple(_cfg(cfg, "resize", "target_size", default = None)),
                                                rotate_deg=0.0, scale_range=(1.0,1.0),
                                                translate_frac=0.0, jitter=tuple(_j),
                                                 hflip_prob=0.0)))
     if float(aug_cfg.get("hflip_prob", 0.0)) > 0.0:
-        ops.append(("H-Flip", LightAugmentor(target_size=tuple(_cfg(cfg, "train", "target_size", default = [512,512])),
+        ops.append(("H-Flip", LightAugmentor(target_size=tuple(_cfg(cfg, "resize", "target_size", default = None)),
                                              rotate_deg=0.0, scale_range=(1.0,1.0),
                                              translate_frac=0.0, jitter=tuple(_j), hflip_prob=1.0)))
     return ops
@@ -428,6 +476,8 @@ def _compose_panel_from_tiles(cfg, tiles):
     cols = int(grid.get("cols", 3))
     gap  = int(grid.get("gap_px", 6))
     return _make_grid(tiles, rows=rows, cols=cols, gap=gap)
+
+
 # --------------- Public entry ------------------
 
 def run(cfg, cases_sel):
@@ -464,3 +514,4 @@ def run(cfg, cases_sel):
             base = os.path.splitext(os.path.basename(p_img))[0]
             out_path = os.path.join(save_root, f"{case_id}_{base}.png")
             cv2.imwrite(out_path, panel)
+    print(f"Preview folder: {save_root}")

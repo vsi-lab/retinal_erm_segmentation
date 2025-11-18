@@ -65,32 +65,57 @@ def _write_config(work_root: Path, run_id: str, data_root: Path) -> dict:
         "previews": {
             # the preview code will auto-pick a frames folder; we seed frames_dedup
             "max_per_case": 4
+        },
+        "resize": {
+            # the preview code will auto-pick a frames folder; we seed frames_dedup
+            "target_size": [512, 512]
+        },
+        "train": {
+            "model": "unetpp",  # keep it simple for smoke test
+            "target_size": [64, 64],  # small for speed
+            "epochs": 1,
+            "batch_size": 1,
+            "lr": 1e-4,
+            "num_workers": 0,
+            "use_maskcrop": False,  # tmp_repo seeds frames_raw/masks_multiclass
+            "use_binary_masks": False,  # keep whatever mask values fixture seeded
+            "ckpt_every": 1,
+            "device": "cpu",
+            "save_dir": f"{work_root}/{run_id}/training/test_train",
+            # If your code supports this key for toggling multi-task head:
+            "phase_head": {"enabled": False, "n_phases": 4, "lambda": 0.3},
+            # If your code uses class weights:
+            "class_weights": None,
         }
+
     }
     with open(work_root.parent / "config.yaml", "w") as f:
         yaml.safe_dump(cfg, f, sort_keys=False)
     return cfg
 
+
 def _seed_synthetic_images(img_dir: Path, n=3, size=(64, 64)):
     img_dir.mkdir(parents=True, exist_ok=True)
     h, w = size
-    for i in range(1, n+1):
+    for i in range(1, n + 1):
         # simple color gradient with a bright circle (rough “retina”)
         img = np.zeros((h, w, 3), np.uint8)
-        cv2.circle(img, (w//2, h//2), min(h, w)//3, (0, 80 + 40*i, 180), -1)
-        cv2.putText(img, str(i), (5, h-8), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255,255,255), 1, cv2.LINE_AA)
+        cv2.circle(img, (w // 2, h // 2), min(h, w) // 3, (0, 80 + 40 * i, 180), -1)
+        cv2.putText(img, str(i), (5, h - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1, cv2.LINE_AA)
         out = img_dir / f"frame_{i:06d}.jpg"
         cv2.imwrite(str(out), img)
+
 
 def _seed_matching_masks(mask_dir: Path, n=3, size=(64, 64)):
     mask_dir.mkdir(parents=True, exist_ok=True)
     h, w = size
-    for i in range(1, n+1):
+    for i in range(1, n + 1):
         m = np.zeros((h, w), np.uint8)
         # foreground ellipse (pretend ERM or instrument mask)
-        cv2.ellipse(m, (w//2, h//2), (w//4, h//5), 0, 0, 360, 1, -1)  # label 1
+        cv2.ellipse(m, (w // 2, h // 2), (w // 4, h // 5), 0, 0, 360, 1, -1)  # label 1
         out = mask_dir / f"frame_{i:06d}.png"
         cv2.imwrite(str(out), m)
+
 
 @pytest.fixture
 def tmp_repo(tmp_path):

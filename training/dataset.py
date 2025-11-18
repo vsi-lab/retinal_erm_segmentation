@@ -1,240 +1,220 @@
 # training/dataset.py
-import os, glob
-import cv2, random
-import numpy as np
-from typing import List, Tuple, Optional, Dict
-from glob import glob
+import os, cv2, numpy as np
+from typing import List, Tuple, Dict, Optional
+import torch
+from torch.utils.data import Dataset
+from .augments import LightAugmentor
 
-"""
-Use this commented for Training Option C) i.e. dual head, segmentation using masks + phase tag classifier
-"""
-
-PHASE_FNAME = "tags.csv"  # expected at <case_root>/metadata/tags.csv
-
-# ---------- helpers to find roots ------------------------------------------------
-
-def _nonempty_dir(p: str) -> bool:
+def _exists_nonempty(p: str) -> bool:
     return os.path.isdir(p) and any(os.scandir(p))
 
-def _case_root(work_root: str, run_id: str, case_id: str) -> str:
-    return os.path.join(work_root, run_id, case_id)
+def _first_existing(candidates: List[str]) -> Optional[str]:
+    for p in candidates:
+        if _exists_nonempty(p):
+            return p
+    return None
 
-def _pick_frames_root(case_root: str, prefer_resized: bool, use_maskcrop: bool) -> Optional[str]:
-    """
-    Respect flags in this order:
-      1) prefer_resized -> frames_resized
-      2) use_maskcrop   -> frames_maskcrop
-      3) fallback       -> frames_cropped -> frames_dedup -> frames_raw
-    """
+def _case_dir(cfg: Dict, case_id: str) -> str:
+    return os.path.join(cfg["work_root"], cfg["run_id"], case_id)
+
+def _guess_frame_dir(case_root: str, prefer_resized: bool, use_maskcrop: bool) -> Optional[str]:
+    candidates = []
     if prefer_resized:
-        p = os.path.join(case_root, "frames_resized")
-        if _nonempty_dir(p):
-            return p
-
-    # maskcrop allowed?
+        candidates += [os.path.join(case_root, "frames_resized")]
     if use_maskcrop:
-        p = os.path.join(case_root, "frames_maskcrop")
-        if _nonempty_dir(p):
-            return p
+        candidates += [os.path.join(case_root, "frames_maskcrop")]
+    candidates += [os.path.join(case_root, "frames_cropped"),
+                   os.path.join(case_root, "frames_dedup"),
+                   os.path.join(case_root, "frames_raw")]
+    return _first_existing(candidates)
 
-    # fallbacks
-    for d in ("frames_cropped", "frames_dedup", "frames_raw"):
-        p = os.path.join(case_root, d)
-        if _nonempty_dir(p):
-            return p
-    return None
-
-def _pick_masks_root(case_root: str, prefer_resized: bool, use_maskcrop: bool, use_binary_masks: bool) -> Optional[str]:
-    """
-    Respect flags in this order:
-      1) prefer_resized -> masks_resized
-      2) use_maskcrop   -> masks_multiclass_crop
-      3) binary toggle  -> masks_binary (if asked and present)
-      4) fallback       -> masks_multiclass
-    """
+def _guess_mask_dir(case_root: str, prefer_resized: bool, use_maskcrop: bool) -> Optional[str]:
+    candidates = []
     if prefer_resized:
-        p = os.path.join(case_root, "masks_resized")
-        if _nonempty_dir(p):
-            return p
-
+        candidates += [os.path.join(case_root, "masks_resized")]
     if use_maskcrop:
-        p = os.path.join(case_root, "masks_multiclass_crop")
-        if _nonempty_dir(p):
-            return p
+        candidates += [os.path.join(case_root, "masks_multiclass_crop")]
+    candidates += [os.path.join(case_root, "masks_multiclass"),
+                   os.path.join(case_root, "masks_binary")]
+    return _first_existing(candidates)
 
-    if use_binary_masks:
-        p = os.path.join(case_root, "masks_binary")
-        if _nonempty_dir(p):
-            return p
+def _to_one_hot(mask_idx: np.ndarray, pos_indices: List[int], H: int, W: int) -> np.ndarray:
+    """Turn indexed mask → K-channel binary (background implicit)."""
+    k = len(pos_indices)
+    hot = np.zeros((H, W, k), np.uint8)
+    for ci, cls_id in enumerate(pos_indices):
+        hot[..., ci] = (mask_idx == cls_id).astype(np.uint8) * 255
+    return hot
 
-    p = os.path.join(case_root, "masks_multiclass")
-    if _nonempty_dir(p):
-        return p
-
-    # last-ditch (rare): if user asked for binary but only multiclass exists, we’ll still use multiclass and binarize later
-    if use_binary_masks:
-        p = os.path.join(case_root, "masks_multiclass")
-        if _nonempty_dir(p):
-            return p
-
-    return None
-
-def _match_mask_for_image(img_path: str, masks_root: str) -> Optional[str]:
-    """Match by basename, allow .png/.jpg/.jpeg for masks."""
-    base = os.path.splitext(os.path.basename(img_path))[0]
-    # some steps prefix dbg_, so normalize both sides
-    if base.startswith("dbg_"):
-        base = base[4:]
-    for ext in (".png", ".jpg", ".jpeg"):
-        cand = os.path.join(masks_root, base + ext)
-        if os.path.isfile(cand):
-            return cand
-    return None
-
-# ---------- letterbox (only when we are NOT using frames_resized/masks_resized) --
-
-def _letterbox_pair(img: np.ndarray,
-                    msk: Optional[np.ndarray],
-                    out_hw: Tuple[int, int],
-                    pad_rgb=(0,0,0),
-                    pad_mask=0) -> Tuple[np.ndarray, Optional[np.ndarray]]:
-    """Aspect-preserving resize + pad to out_hw=(H,W)."""
-    H, W = out_hw
+def _letterbox(img: np.ndarray, H: int, W: int, is_mask=False) -> np.ndarray:
     h, w = img.shape[:2]
     scale = min(W / w, H / h)
     nw, nh = int(round(w * scale)), int(round(h * scale))
+    interp = cv2.INTER_NEAREST if is_mask else cv2.INTER_LINEAR
+    img_r = cv2.resize(img, (nw, nh), interpolation=interp)
+    pad_val = 0 if is_mask else (0,0,0)
+    top  = (H - nh)//2; bot = H - nh - top
+    left = (W - nw)//2; right = W - nw - left
+    return cv2.copyMakeBorder(img_r, top, bot, left, right, cv2.BORDER_CONSTANT, value=pad_val)
 
-    # resize
-    img_r = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
-    if msk is not None:
-        interp = cv2.INTER_NEAREST
-        msk_r = cv2.resize(msk, (nw, nh), interpolation=interp)
-    else:
-        msk_r = None
-
-    # pad to center
-    top  = (H - nh) // 2
-    left = (W - nw) // 2
-    bottom = H - nh - top
-    right  = W - nw - left
-
-    img_out = cv2.copyMakeBorder(img_r, top, bottom, left, right,
-                                 cv2.BORDER_CONSTANT, value=pad_rgb)
-    if msk_r is not None:
-        if msk_r.ndim == 2:
-            msk_out = cv2.copyMakeBorder(msk_r, top, bottom, left, right,
-                                         cv2.BORDER_CONSTANT, value=pad_mask)
-        else:
-            msk_out = cv2.copyMakeBorder(msk_r, top, bottom, left, right,
-                                         cv2.BORDER_CONSTANT, value=(pad_mask,)*msk_r.shape[2])
-    else:
-        msk_out = None
-    return img_out, msk_out
-
-# ---------- mask loading / binarization --------------------------------------
-
-def _read_mask(path: str) -> Optional[np.ndarray]:
-    if path is None:
-        return None
-    m = cv2.imread(path, cv2.IMREAD_UNCHANGED)
-    if m is None:
-        return None
-    # if RGBA from Supervisely → alpha channel is the mask
-    if m.ndim == 3 and m.shape[2] == 4:
-        m = m[..., 3]
-    elif m.ndim == 3 and m.shape[2] == 3:
-        # If multiclass was exported as indexed PNG but loaded as BGR,
-        # this will turn it into a single channel. You can replace with
-        # palette-aware read if needed.
-        m = cv2.cvtColor(m, cv2.COLOR_BGR2GRAY)
-    return m
-
-def _maybe_binarize(msk: Optional[np.ndarray], use_binary_masks: bool) -> Optional[np.ndarray]:
-    if msk is None:
-        return None
-    if not use_binary_masks:
-        return msk
-    # Anything >0 is foreground
-    bin_m = (msk > 0).astype(np.uint8) * 255
-    return bin_m
-
-# ---------- dataset object ----------------------------------------------------
-
-class SegPairDataset:
+class SegPairDataset(Dataset):
     """
-    Yields (image, mask, meta) dicts.
-
-    Honor flags:
-      - prefer_resized: if frames_resized/masks_resized exist, use them and DO NOT resize again
-      - use_maskcrop:   prefer frames/masks *_maskcrop
-      - use_binary_masks: binarize masks on the fly (even if source is multiclass)
-      - target_size:    only applied (letterbox) when we are not using pre-resized roots
+    Loads RGB frames + masks with your toggles.
+    - Multi-class → per-class sigmoid heads (no explicit background channel).
+    - Binary → single-channel ERM.
+    - Optionally returns phase index if available.
     """
-
     def __init__(self,
-                 cases: List[str],
-                 cfg_train: Dict,
-                 work_root: str,
-                 run_id: str,
-                 transform=None):
-        self.cfg = cfg_train
-        self.work_root = work_root
-        self.run_id = run_id
+                 cfg: Dict,
+                 split_txt: Optional[str] = None,
+                 cases_sel: Optional[List[str]] = None,
+                 transform: Optional[LightAugmentor] = None,
+                 for_val: bool = False):
+        self.cfg = cfg
+        tcfg = cfg["train"]
+        self.prefer_resized = bool(tcfg.get("prefer_resized", True))
+        self.use_maskcrop = bool(tcfg.get("use_maskcrop", True))
+        self.use_binary = bool(tcfg.get("use_binary_masks", False))
+        self.target_size = tuple(cfg["resize"]['target_size'])
+        if self.target_size is None: raise ValueError("Target size must be specified")
         self.transform = transform
+        self.for_val = for_val
 
-        self.prefer_resized  = bool(cfg_train.get("prefer_resized", True))
-        self.use_maskcrop    = bool(cfg_train.get("use_maskcrop", True))
-        self.use_binary      = bool(cfg_train.get("use_binary_masks", False))
-        self.target_size     = tuple(cfg_train.get("target_size", [512, 512]))
+        # class map and channels
+        cimap = tcfg.get("class_index_map", {"ERM":1,"Forceps":2,"Light tool":3})
+        self.class_names = ["ERM","Forceps","Light tool"]
+        self.class_ids = [cimap[n] for n in self.class_names]
+        if self.use_binary:
+            bin_name = tcfg.get("binary_class_name", "ERM")
+            self.class_names = [bin_name]
+            self.class_ids = [cimap[bin_name]]
 
-        self.pad_rgb = tuple(cfg_train.get("pad_value_rgb", [0,0,0]))
-        self.pad_mask= int(cfg_train.get("pad_value_mask", 0))
-        self._aug_p = float(cfg_train.get("p", 1.0)) # top-level gate prob (1.0 = legacy always-augment)
+        # phase labels (optional)
+        self.phase_labels = tcfg.get("phase_labels", [])
+        self.phase_to_idx = {p:i for i,p in enumerate(self.phase_labels)}
+        self.phase_map = {}  # "case_id/image_name" -> phase_idx
+        phase_csv = tcfg.get("phase_csv_path", None)
+        if tcfg.get("phase_head", {}).get("enabled", False) and phase_csv and os.path.isfile(phase_csv):
+            # lazy CSV read (no pandas)
+            with open(phase_csv, "r") as f:
+                header = f.readline().strip().split(",")
+                hidx = {h:i for i,h in enumerate(header)}
+                for line in f:
+                    cols = line.strip().split(",")
+                    case_id = cols[hidx["case_id"]]
+                    imgname = cols[hidx["image_name"]]
+                    phase   = cols[hidx["phase"]]
+                    key = f"{case_id}/{imgname}"
+                    if phase in self.phase_to_idx:
+                        self.phase_map[key] = self.phase_to_idx[phase]
 
-        # Collect pairs
-        self.samples: List[Tuple[str, Optional[str], bool]] = []
-        # last flag in tuple: used_resized (so we can skip letterbox if True)
-        for case_id in cases:
-            root = _case_root(work_root, run_id, case_id)
-            froot = _pick_frames_root(root, self.prefer_resized, self.use_maskcrop)
-            if not froot:
-                continue
-            mroot = _pick_masks_root(root, self.prefer_resized, self.use_maskcrop, self.use_binary)  # may be None
-
-            used_resized = (os.path.basename(froot) == "frames_resized") and (mroot is None or os.path.basename(mroot) in ("masks_resized",))
-            # collect sorted images
-            imgs = sorted(glob.glob(os.path.join(froot, "*.jpg")) + glob.glob(os.path.join(froot, "*.png")))
-            for ip in imgs:
-                mp = _match_mask_for_image(ip, mroot) if mroot else None
-                self.samples.append((ip, mp, used_resized))
+        # build item list
+        if split_txt and os.path.isfile(split_txt):
+            with open(split_txt, "r") as f:
+                img_paths = [ln.strip() for ln in f if ln.strip()]
+        else:
+            # collect from cases
+            img_paths = []
+            for case_id in (cases_sel or []):
+                root = _case_dir(cfg, case_id)
+                fdir = _guess_frame_dir(root, self.prefer_resized, self.use_maskcrop)
+                if not fdir: continue
+                for ext in ("*.jpg","*.png","*.jpeg"):
+                    for p in sorted([os.path.join(fdir, q) for q in os.listdir(fdir) if q.endswith(ext.split("*")[-1][1:])]):
+                        img_paths.append(p)
+        self.items = []
+        for p in img_paths:
+            case_id = p.split(os.sep)[-3]  # .../<case_id>/frames_*/file
+            case_root = _case_dir(cfg, case_id)
+            mdir = _guess_mask_dir(case_root, self.prefer_resized, self.use_maskcrop)
+            if not mdir: continue
+            name = os.path.splitext(os.path.basename(p))[0]
+            # try png first (masks usually PNG)
+            cand = [os.path.join(mdir, name + ".png"), os.path.join(mdir, name + ".jpg")]
+            mask_p = None
+            for c in cand:
+                if os.path.isfile(c):
+                    mask_p = c; break
+            if mask_p is None: continue
+            self.items.append((case_id, p, mask_p))
 
     def __len__(self):
-        return len(self.samples)
+        return len(self.items)
 
     def __getitem__(self, idx: int):
-        ipath, mpath, used_resized = self.samples[idx]
-        img = cv2.imread(ipath, cv2.IMREAD_COLOR)
-        msk = _read_mask(mpath)
+        case_id, ip, mp = self.items[idx]
+        img = cv2.imread(ip)
+        if img is None: raise RuntimeError(f"Failed to read image: {ip}")
+        msk_raw = cv2.imread(mp, cv2.IMREAD_UNCHANGED)
+        if msk_raw is None: raise RuntimeError(f"Failed to read mask: {mp}")
 
-        # binarize if requested
-        msk = _maybe_binarize(msk, self.use_binary)
+        if img.ndim == 2:
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
 
-        # only letterbox when NOT using pre-resized roots
-        if (not used_resized) and self.target_size:
-            img, msk = _letterbox_pair(img, msk, self.target_size,
-                                       self.pad_rgb, self.pad_mask)
+        # --- Enforce same HxW before anything else (in case disk pairs mismatch) ---
+        if img.shape[:2] != msk_raw.shape[:2]:
+            msk_raw = cv2.resize(msk_raw, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST)
 
-        # APPLY TRAIN-TIME AUGMENTOR with a top-level probability gate:
-        # with probability (1 - self._aug_p) return ORIGINAL (no aug);
-        # with probability self._aug_p apply ERM transform as-is.
+        # --- Single source of truth for target_size/letterbox ---
+        need_letterbox = not (("frames_resized" in ip) and ("masks_resized" in mp))
+        if need_letterbox:
+            th, tw = self.target_size  # single config entry
+            # run letterbox once to get target shape; then force mask to that exact shape
+            img = _letterbox(img, th, tw, is_mask=False)
+            if msk_raw.shape[:2] != img.shape[:2]:
+                msk_raw = cv2.resize(msk_raw, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST)
+
+        # --- Reduce mask to 1 channel (palette-safe) ---
+        if msk_raw.ndim == 3:
+            # If mask is RGB/palette PNG, reduce to index map deterministically
+            msk_idx = cv2.cvtColor(msk_raw, cv2.COLOR_BGR2GRAY)
+            # (optional) log once per run instead of print-spamming:
+            # logging.warning("Mask not grayscale at %s; converted via cvtColor", mp)
+        else:
+            msk_idx = msk_raw
+
+        # --- One-hot / binary ---
+        if self.use_binary:
+            hot = (msk_idx == self.class_ids[0]).astype(np.uint8) * 255
+            msk = hot[..., None]
+        else:
+            H, W = img.shape[:2]
+            msk = _to_one_hot(msk_idx, self.class_ids, H, W)  # ensures (H,W,K)
+
+        # --- Augment (must preserve alignment) ---
         if self.transform is not None:
-            if random.random() < self._aug_p:
-                img, msk = self.transform(img, msk)  # expects (np.uint8 BGR, mask or None) -> (img, msk)
-            # else: keep originals untouched
+            img, msk = self.transform(img, msk)
 
-        meta = {
-            "image_path": ipath,
-            "mask_path": mpath,
-            "used_resized": used_resized
+        # --- Final safety: assert exact alignment ---
+        if img.shape[:2] != msk.shape[:2]:
+            # last-resort fix (should be no-op):
+            msk = cv2.resize(msk, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST)
+
+        # --- To tensors ---
+        img_t = torch.from_numpy(img[:, :, ::-1].copy()).float().permute(2, 0, 1) / 255.0  # BGR→RGB
+        msk_t = torch.from_numpy(msk.copy()).float().permute(2, 0, 1) / 255.0
+
+        key = f"{case_id}/{os.path.basename(ip)}"
+        phase_idx = self.phase_map.get(key, -1)
+        phase_t = torch.tensor(phase_idx, dtype=torch.long)
+
+        return {
+            "image": img_t, "mask": msk_t,
+            "phase": phase_t, "case_id": case_id,
+            "image_path": ip
         }
-        return img, msk, meta
+
+def build_augmentor_from_cfg(cfg: Dict, for_val: bool, target_sz: Tuple) -> Optional[LightAugmentor]:
+    if (target_sz is None) or (target_sz[0] is None) or (target_sz[1] is None): raise ValueError("target_sz and target_sz[0] and target_sz[1] are required")
+    tcfg = cfg["train"]
+    acfg = tcfg.get("augment", {})
+    if for_val:  # no aug for val/test; still need deterministic letterbox
+        return LightAugmentor(target_sz,
+                              rotate_deg=0, scale_range=(1.0,1.0),
+                              translate_frac=0.0, hflip_prob=0.0, jitter=(0,0,0,0))
+    return LightAugmentor(target_sz,
+                          rotate_deg=int(acfg.get("rotate_deg",8)),
+                          scale_range=tuple(acfg.get("scale_range",[0.97,1.03])),
+                          translate_frac=float(acfg.get("translate_frac",0.02)),
+                          hflip_prob=float(acfg.get("hflip_prob",0.0)),
+                          jitter=tuple(acfg.get("jitter",[0.10,0.10,0.10,0.05])))

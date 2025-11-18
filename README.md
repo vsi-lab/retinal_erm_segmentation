@@ -492,16 +492,20 @@ Training is implemented in train.py:
 
 ### Run training:
 ```
+# 1) ensure splits exist (your existing split step)
+python pipeline.py --config config.yaml --cmd split
+```
+
+```
+# 2) Run training 
 python pipeline.py --config config.yaml --cmd train
 ```
 
-#### Optional examples:
-```
-# Restrict to specific cases
-python pipeline.py --config config.yaml --cmd train --case case1 --case case2
+#### Evaluate:
 
-# Change run_id (for experiment tracking)
-python pipeline.py --config config.yaml --cmd train --run_id exp_2025-10-06 
+```
+# 3) evaluate on test split
+python pipeline.py --config config.yaml --cmd eval
 ```
 ---
 

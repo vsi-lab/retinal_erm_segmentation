@@ -16,6 +16,9 @@ from data_utils.split_train_val_test import run as step_split
 from training.preview_training_augs import run as step_preview_augs
 from data_utils.generate_tags_csv import run as step_tags_csv
 from data_utils.compute_stats import run as step_compute_stats
+from training.evaluate import run as step_eval
+
+
 # Training steps
 from training.train import run as step_train
 
@@ -268,17 +271,19 @@ def run_training_previews(cfg, cases_sel):
     if not cfg.get("dry_run", False):
         step_preview_augs(cfg, cases_sel)
 
-def run_train(cfg):
+def run_train(cfg, cases_sel):
     print(">> [train] starting…")
     if not cfg.get("dry_run", False):
-        step_train(cfg)
+        step_train(cfg, cases_sel)
 
-
+def run_eval(cfg, cases_sel, split="test"):
+    print(">> [eval]")
+    return step_eval(cfg, split=split)
 
 def main():
     ap = argparse.ArgumentParser(description="Retinal segmentation preprocessing pipeline")
     ap.add_argument("--config", default="config.yaml", help="Path to config.yaml")
-    ap.add_argument("--cmd", choices=["extract", "dedup", "crop", "maskcrop", "binmask", "resize", "split", "tags", "stats", "previews","preview_augs","train","all"], required=True)
+    ap.add_argument("--cmd", choices=["extract", "dedup", "crop", "maskcrop", "binmask", "resize", "split", "tags", "stats", "previews","preview_augs","train", "eval","all"], required=True)
     ap.add_argument("--case", action="append", help="Process only these case_id(s). Can repeat.")
     ap.add_argument("--run_id", default=None)
     ap.add_argument("--work_root", default=None)
@@ -324,7 +329,9 @@ def main():
     if args.cmd == "preview_augs":
         run_training_previews(cfg, cases_sel)
     if args.cmd == "train":
-        run_train(cfg)
+        run_train(cfg, cases_sel)
+    if args.cmd == "eval":
+        run_eval(cfg, cases_sel, split="test")
 
 if __name__ == "__main__":
     main()

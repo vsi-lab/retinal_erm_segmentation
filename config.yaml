@@ -120,7 +120,7 @@ tags:
 # resize before training.
 resize:
   enabled: true
-  target_size: [512, 512]      # (H, W)
+  target_size: [512, 512]      # (H, W)  <--- SINGLE source of truth for image + mask pair for Training, resizing, augs
   method: "letterbox"            # "letterbox" (default) or "center-crop"
   pad_value_rgb: [0, 0, 0]       # padding for images if letterbox
   pad_value_mask: 0              # padding for masks if letterbox
@@ -163,45 +163,72 @@ preview_augs:
     - { name: "H-Flip",       op: hflip }
 
 
-# USe below for option C) i.e. dual head, segmentation using masks + phase tag classifier
 train:
-  model: unet
-  # --- Data source control ---
+  # === data selection (kept from your pipeline semantics) ===
   prefer_resized: true          # use frames_resized/masks_resized if present
-  use_maskcrop: false           # if false, skip frames_maskcrop entirely
-  use_binary_masks: false       # convert masks to binary (foreground/background) if true
+  use_maskcrop: false            # prefer frames_maskcrop + masks_multiclass_crop
+  use_binary_masks: false       # true => train only ERM (1-channel); false => multi-head (ERM, Forceps, Light tool)
+  binary_class_name: "ERM"      # which class to keep when use_binary_masks=true
 
-  target_size: [512, 512]       # resize target (ignored if prefer_resized=True and sizes match)
+  # If masks are indexed (paletted) PNGs, define index map (background is implicit 0)
+  class_index_map:
+    "ERM": 1
+    "Forceps": 2
+    "Light tool": 3
 
-  # augmentation (already in your file)
-  max_rotate_deg: 8
-  scale_range: [0.97, 1.03]
-  translate_frac: 0.02
-  do_color_jitter: true
-  hflip_prob: 1.0                  # set >0 to allow flips
-  p: 0.9                           # During training epocs, pick 90% augmented, 10% original per image.
+  # Optional phase labels (Track C) — must match tags.csv 'phase' values
+  phase_labels: ["dye injection", "flap initiation", "peeling progression", "completion"]
+  phase_csv_path: "{work_root}/{run_id}/metadata/all_tags.csv"  # created by tags step
 
-  # NEW: multi-task phase head
-  use_phase_head: true            # turn on phase auxiliary task
-  phase_loss_weight: 0.3          # λ in L = Lseg + λ * Lphase
-  phases:                         # canonical label set (case-insensitive match)
-    - dye_injection
-    - flap_initiation
-    - peeling
-    - completion
+  # === model selection ===
+  model: "unetpp"               # one of: unetpp | deeplabv3p | segformer_b0 | segformer_b2
+  encoder_name: "resnet34"      # for SMP backbones (unetpp/deeplabv3p); e.g., resnet34 | resnet50
+  encoder_weights: "imagenet"   # SMP: "imagenet" or null
+  phase_head:
+    enabled: true               # Track C (multi-task)
+    lambda: 0.3                 # weight for phase CE loss
+    enc_feats_hint: 512         # encoder C5 channels (512 for R34, 2048 for R50). Autodetected if possible.
+    #    Loss: L = L_seg + λ·CE_phase, λ≈0.3.
 
-  # bookkeeping
-  epochs: 20
   batch_size: 4
-  lr: 1.0e-4
-  num_workers: 4
-  ckpt_every: 5
-  save_dir: "{work_root}/{run_id}/training"
+#  epochs: 80
+  epochs: 1
 
+
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  num_workers: 4
+  amp: false                    # AMP off on MPS; enable on CUDA
+  class_weights: [1.0, 2.5, 1.0]   # per positive channel (ERM, Forceps, Light tool); ignored if binary
+  monitor_class: "ERM"          # which class to monitor primarily for “best.pt” (fallback: mean Dice)
+  debug_shapes: False
+
+  # === augmentations (kept in parity with preview) ===
+  augment:
+    rotate_deg: 8
+    scale_range: [0.97, 1.03]
+    translate_frac: 0.02
+    hflip_prob: 0.0
+    jitter: [0.10, 0.10, 0.10, 0.05]  # (brightness, contrast, saturation, hue)
+
+  # === output locations ===
+  out_dir: "{work_root}/{run_id}/training"
+  ckpt_every: 5
+  qualitative_every: 1          # dump qualitative grids each epoch
+
+  # === device ===
+  device: "mps"                # auto | cpu | cuda | mps
+
+metrics:
+  boundary_tol_px: 2
 
 
 # Split by case (avoid leakage)
 splits:
-  train: ["case1", "case2", "case3", "case4"]
+#  train: ["case1", "case2", "case3", "case4"]
+#  val:   ["case5"]
+#  test:  ["case6", "case7"]
+
+  train: ["case2", "case3", "case4"]
   val:   ["case5"]
-  test:  ["case6", "case7"]
+  test:  ["case6"]
