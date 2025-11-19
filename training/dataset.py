@@ -2,9 +2,45 @@
 import logging
 import os, cv2, numpy as np
 from typing import List, Tuple, Dict, Optional
-import torch
+import torch, csv
 from torch.utils.data import Dataset
 from .augments import LightAugmentor
+
+
+
+def _load_case_tags_map(run_root: str, case_id: str) -> dict[tuple[str,str], dict]:
+    """
+    Returns {(case_id, image_name) -> row_dict} for one case.
+    Expects {run_root}/{case_id}/metadata/tags.csv
+    """
+    p = os.path.join(run_root, case_id, "metadata", "tags.csv")
+    m = {}
+    if os.path.isfile(p):
+        with open(p, "r", newline="") as f:
+            for row in csv.DictReader(f):
+                m[(case_id, row["image_name"])] = row
+    return m
+
+def build_sample_weights_from_tags(cfg: dict, items: list[tuple[str,str,str]]) -> list[float]:
+    """
+    items: [(case_id, img_path, mask_path), ...]
+    Weight >1.0 for rows where membrane_present==1.
+    """
+    run_root = os.path.join(cfg["work_root"], cfg["run_id"])
+    case_ids = sorted({c for c, _, _ in items})
+    idx_map = {}
+    for c in case_ids:
+        idx_map.update(_load_case_tags_map(run_root, c))
+
+    w_pos = float(cfg.get("train",{}).get("oversample_membrane_weight", 4.0))
+    weights = []
+    for case_id, ip, _ in items:
+        key = (case_id, os.path.basename(ip))
+        row = idx_map.get(key)
+        has = 1 if (row and str(row.get("membrane_present","0")) in ("1","true","True")) else 0
+        weights.append(w_pos if has else 1.0)
+    return weights
+
 
 def _exists_nonempty(p: str) -> bool:
     return os.path.isdir(p) and any(os.scandir(p))
@@ -77,7 +113,8 @@ class SegPairDataset(Dataset):
         self.use_maskcrop = bool(tcfg.get("use_maskcrop", True))
         self.use_binary = bool(tcfg.get("use_binary_masks", False))
         self.target_size = tuple(cfg["resize"]['target_size'])
-        if self.target_size is None: raise ValueError("Target size must be specified")
+        if self.target_size is None:
+            raise ValueError("Target size must be specified")
         self.transform = transform
         self.for_val = for_val
 
@@ -136,7 +173,8 @@ class SegPairDataset(Dataset):
             mask_p = None
             for c in cand:
                 if os.path.isfile(c):
-                    mask_p = c; break
+                    mask_p = c
+                    break
             if mask_p is None: continue
             self.items.append((case_id, p, mask_p))
 

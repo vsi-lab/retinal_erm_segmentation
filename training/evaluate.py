@@ -10,6 +10,7 @@ from .train import _select_device, _qual_dump, _bfscore
 import cv2
 import time
 
+
 def _device():
     if _select_device is not None:
         return _select_device("auto")

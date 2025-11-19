@@ -10,8 +10,29 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from .dataset import SegPairDataset, build_augmentor_from_cfg
+from .dataset import SegPairDataset, build_augmentor_from_cfg, build_sample_weights_from_tags
 from models.models import _build_model_from_cfg, MultiTaskSegWithPhase
+from torch.utils.data import WeightedRandomSampler
+
+
+def _case_from_path(p: str) -> str:
+    parts = p.replace("\\", "/").split("/")
+    for s in parts:
+        if s.startswith("case"):
+            return s
+    return "unknown"
+
+def _read_split_cases(txt_path: str) -> list[str]:
+    cases = set()
+    if os.path.isfile(txt_path):
+        with open(txt_path, "r") as f:
+            for ln in f:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                cases.add(_case_from_path(ln))
+    return sorted(cases)
+
 
 
 # ---------- Boundary-F1 helpers ----------
@@ -112,7 +133,7 @@ def _align_logits_targets(seg_logits, gts, out_ch: int, debug_once_flag: list):
 
     return seg_logits, gts
 
-def _log_csv_row(ep, phase, lr, loss, dice_vec, class_names, writer, file_handle, erm_bf=None, tol=None):
+def _log_csv_row(ep, phase, lr, loss, dice_vec, class_names, writer, file_handle, erm_bf=None):
     """
     Writes one row into train_log.csv with optional per-class Dice.
     If dice_vec is None, the 'dice_mean' and per-class columns are left blank.
@@ -137,20 +158,60 @@ def _select_device(name: str = "auto") -> torch.device:
         return torch.device("cpu")
     return torch.device(name)
 
-# ---------- losses ----------
-class DiceLoss(torch.nn.Module):
-    def __init__(self, eps=1e-6):
-        super().__init__(); self.eps = eps
+# ---- helpers: BCE with per-channel pos_weight ----
+class ChannelWeightedBCE(torch.nn.Module):
+    def __init__(self, pos_weight: torch.Tensor | None):
+        super().__init__()
+        # keeps it on the right device when the model moves
+        if pos_weight is not None:
+            self.register_buffer("pos_weight", pos_weight.clone().float().view(-1))
+        else:
+            self.pos_weight = None
 
     def forward(self, logits, targets):
-        # sigmoid multi-head
+        # logits/targets: (B, C, H, W)
+        if self.pos_weight is None:
+            return F.binary_cross_entropy_with_logits(logits, targets)
+        w = self.pos_weight.view(1, -1, 1, 1).to(dtype=logits.dtype, device=logits.device)
+        return F.binary_cross_entropy_with_logits(logits, targets, pos_weight=w)
+
+# ---------- losses ----------
+class DiceLoss(torch.nn.Module):
+    def __init__(self, weights: Optional[List[float]] = None, eps: float = 1e-6):
+        super().__init__()
+        self.weights = None if weights is None else torch.tensor(weights, dtype=torch.float32)
+        self.eps = eps
+
+    def forward(self, logits, targets):
+        # logits, targets: (N, C, H, W)
         probs = torch.sigmoid(logits)
-        num = 2.0 * (probs * targets).sum(dim=(2,3))
-        den = (probs*probs).sum(dim=(2,3)) + (targets*targets).sum(dim=(2,3)) + self.eps
-        dice = 1.0 - (num / den)
-        return dice.mean()
+        num = 2.0 * (probs * targets).sum(dim=(0, 2, 3))
+        den = (probs.pow(2) + targets.pow(2)).sum(dim=(0, 2, 3)) + 1e-6
+        dice_c = 1.0 - (num / den)  # per-channel loss
+        if self.weights is not None:
+            w = self.weights.to(dice_c.device)
+            dice = (dice_c * w).sum() / (w.sum() + self.eps)
+        else:
+            dice = dice_c.mean()
+        return dice
 
+class TverskyLoss(torch.nn.Module):
+    def __init__(self, alpha=0.3, beta=0.7, weights: Optional[List[float]] = None, eps=1e-6):
+        super().__init__()
+        self.alpha, self.beta = alpha, beta
+        self.weights = None if weights is None else torch.tensor(weights, dtype=torch.float32)
+        self.eps = eps
 
+    def forward(self, logits, targets):
+        p = torch.sigmoid(logits)
+        tp = (p * targets).sum(dim=(0,2,3))
+        fp = (p * (1-targets)).sum(dim=(0,2,3))
+        fn = ((1-p) * targets).sum(dim=(0,2,3))
+        tversky_c = 1.0 - (tp + self.eps) / (tp + self.alpha*fp + self.beta*fn + self.eps)
+        if self.weights is not None:
+            w = self.weights.to(tversky_c.device)
+            return (tversky_c * w).sum() / (w.sum() + self.eps)
+        return tversky_c.mean()
 
 # ---------- metrics ----------
 def dice_per_channel(logits, targets, eps=1e-6):
@@ -311,6 +372,16 @@ def _qual_dump(out_dir, step, logits, gts, rgbs, class_names, thr_list=None):
 
             cv2.imwrite(os.path.join(out_dir, f"step{step:06d}_idx{i:02d}.jpg"), panel)
 
+def _accum_pos_counts(sum_pos: torch.Tensor, gts: torch.Tensor) -> torch.Tensor:
+    # gts: (B,C,H,W) in {0,1}
+    with torch.no_grad():
+        csum = gts.sum(dim=(0,2,3)).detach().cpu()
+        return sum_pos + csum
+
+def _print_pixel_ratios(sum_pos: torch.Tensor, total_px: int, class_names: list[str], phase: str):
+    ratios = (sum_pos / max(1, total_px)).numpy()
+    pretty = {n: f"{r:.2%}" for n, r in zip(class_names, ratios)}
+    print(f"[{phase}] class-pixel ratios:", pretty)
 
 def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
     t = cfg["train"]
@@ -327,16 +398,46 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
     tr_txt = os.path.join(splits_dir, "train.txt")
     va_txt = os.path.join(splits_dir, "val.txt")
 
+
+
+
     aug_tr = build_augmentor_from_cfg(cfg, for_val=False, target_sz=cfg["resize"]['target_size'])
     aug_va = build_augmentor_from_cfg(cfg, for_val=True, target_sz=cfg["resize"]['target_size'])
 
     ds_tr = SegPairDataset(cfg, split_txt=tr_txt if os.path.isfile(tr_txt) else None,
                            cases_sel=cases_sel, transform=aug_tr, for_val=False)
+
+
+
+
+    sampler = None
+    if t.get("oversample_membrane", False):
+        w = build_sample_weights_from_tags(cfg, ds_tr.items)  # aligns with dataset items
+        sampler = WeightedRandomSampler(w, num_samples=len(w), replacement=True)
+
+    dl_tr = DataLoader(
+        ds_tr,
+        batch_size=int(t.get("batch_size", 4)),
+        shuffle=(sampler is None),
+        sampler=sampler,
+        num_workers=int(t.get("num_workers", 4)),
+        pin_memory=(device.type == "cuda"),
+    )
     ds_va = SegPairDataset(cfg, split_txt=va_txt if os.path.isfile(va_txt) else None,
                            cases_sel=cases_sel, transform=aug_va, for_val=True)
 
-    dl_tr = DataLoader(ds_tr, batch_size=int(t.get("batch_size", 4)), shuffle=True,
-                       num_workers=int(t.get("num_workers", 4)), pin_memory=(device.type == "cuda"))
+
+    #  Validate no overlap in train / test cases.
+    tr_cases = _read_split_cases(tr_txt) if os.path.isfile(tr_txt) else sorted(
+        {_case_from_path(p) for _, p, _ in ds_tr.items})
+    va_cases = _read_split_cases(va_txt) if os.path.isfile(va_txt) else sorted(
+        {_case_from_path(p) for _, p, _ in ds_va.items})
+    print(f"[splits] train cases: {tr_cases}")
+    print(f"[splits] val   cases: {va_cases}")
+    overlap = set(tr_cases) & set(va_cases)
+    if overlap:
+        print("[WARNING] train/val case overlap:", sorted(overlap))
+
     dl_va = DataLoader(ds_va, batch_size=max(1, int(t.get("batch_size", 4))), shuffle=False,
                        num_workers=int(t.get("num_workers", 4)), pin_memory=(device.type == "cuda"))
 
@@ -344,17 +445,14 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
     model = _build_model_from_cfg(cfg, out_ch).to(device)
 
     # Losses
-    dice_loss = DiceLoss()
+    tversky = TverskyLoss(alpha=0.3, beta=0.7, weights=t.get("class_weights"))
+    lambda_tversky = float(t.get("lambda_tversky", 0.0))
+    dice_loss = DiceLoss(weights=t.get("class_weights"))
     bce_pos_w = None
-    # if not use_binary and t.get("class_weights", None):
-    #     cw = torch.tensor(t["class_weights"], dtype=torch.float32, device=device)
-    #     bce_pos_w = cw
-    # print(f"Using weights: {bce_pos_w}")
-    # bce = torch.nn.BCEWithLogitsLoss(pos_weight=bce_pos_w)  # per-channel sigmoid
-    if not use_binary and t.get("class_weights", None):
-        bce_pos_w = torch.tensor(t["class_weights"], dtype=torch.float32)  # keep on CPU for now
-    bce = torch.nn.BCEWithLogitsLoss(pos_weight=bce_pos_w)  # per-channel sigmoid
 
+    if not use_binary and t.get("class_weights"):
+        bce_pos_w = torch.tensor(t["class_weights"], dtype=torch.float32)  # keep on CPU for now
+    bce = ChannelWeightedBCE(bce_pos_w)
     # Optim & sched
     opt = torch.optim.AdamW(model.parameters(), lr=float(t.get("lr", 1e-4)),
                             weight_decay=float(t.get("weight_decay", 1e-4)))
@@ -378,12 +476,19 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
     scaler = (torch.amp.GradScaler('cuda') if use_amp else None)
     debug_once = [False] if bool(t.get("debug_shapes", False)) else []
 
+    patience = int(t.get("early_stop_patience", 10))
+    min_epochs = int(t.get("early_stop_min_epochs", 15))
+    epochs_no_improve = 0
+    eps = 1e-4
+
     epochs = int(t.get("epochs", 80))
     monitor_class = t.get("monitor_class", "ERM")
-    mon_idx = class_names.index(monitor_class) if monitor_class in class_names else None
+    # mon_idx = class_names.index(monitor_class) if monitor_class in class_names else None
+    mon_idx = None if monitor_class in (None, "mean", "avg") else (class_names.index(monitor_class) if monitor_class in class_names else None)
 
     step = 0
     for ep in range(1, epochs + 1):
+        train_dice_batches = []
         # ---- train ----
         model.train()
         tloss = 0.0
@@ -399,12 +504,17 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                         seg_logits, phase_logits = model(imgs)
                         seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once)
 
+                        with torch.no_grad():
+                            train_dice_batches.append(dice_per_channel(seg_logits, gts))
+
                         if t.get("debug_shapes", False) and not hasattr(run, "_dbg_printed"):
                             run._dbg_printed = True
                             print("[debug1] logits", tuple(seg_logits.shape), "gts", tuple(gts.shape),
                                   "pos_w", (None if bce_pos_w is None else tuple(bce_pos_w.shape)))
 
-                        loss_seg = dice_loss(seg_logits, gts) + _bce_logits(seg_logits, gts, bce_pos_w) #+ bce(seg_logits, gts)
+                        # loss_seg = dice_loss(seg_logits, gts) + _bce_logits(seg_logits, gts, bce_pos_w)
+                        loss_seg = dice_loss(seg_logits, gts) + bce(seg_logits, gts)
+                        loss_seg = loss_seg + lambda_tversky * tversky(seg_logits, gts)
                         lam = float(t.get("phase_head", {}).get("lambda", 0.3))
                         loss = loss_seg
                         if lam > 0 and ("phase" in batch):
@@ -418,7 +528,13 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                 else:
                     seg_logits, phase_logits = model(imgs)
                     seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once)
-                    loss_seg = dice_loss(seg_logits, gts) + _bce_logits(seg_logits, gts, bce_pos_w) #+ bce(seg_logits, gts)
+                    with torch.no_grad():
+                        train_dice_batches.append(dice_per_channel(seg_logits, gts))
+
+
+                    # loss_seg = dice_loss(seg_logits, gts) + _bce_logits(seg_logits, gts, bce_pos_w)
+                    loss_seg = dice_loss(seg_logits, gts) + bce(seg_logits, gts)
+                    loss_seg = loss_seg + lambda_tversky * tversky(seg_logits, gts)
                     lam = float(t.get("phase_head", {}).get("lambda", 0.3))
                     loss = loss_seg
                     if lam > 0 and ("phase" in batch):
@@ -444,11 +560,9 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                     loss.backward()
                     opt.step()
 
-            if step == 0:
-                with torch.no_grad():
-                    sums = {name: float(gts[:, i].sum().item()) for i, name in enumerate(class_names)}
-                print("[sanity] GT channel sums:", sums)
-
+            if not torch.isfinite(loss):
+                print("[warn] non-finite loss; skipping step")
+                continue
 
             tloss += float(loss.item()); tnum += 1
             if (ep % max(1, int(t.get("qualitative_every", 1))) == 0) and (step % 50 == 0):
@@ -456,15 +570,28 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
             step += 1
         tloss /= max(1, tnum)
 
+        # --- START: summarise train dice for the epoch ---
+        if train_dice_batches:
+            tr_dices = np.stack(train_dice_batches, axis=0).mean(0)  # per-channel
+            train_dice_mean = float(tr_dices.mean())
+        else:
+            tr_dices = np.zeros((out_ch,), dtype=np.float32)
+            train_dice_mean = 0.0
+
+
         # ---- val ----
         model.eval()
         dices = []
         bf_list = []
+        sum_pos = torch.zeros((out_ch,), dtype=torch.float32)  # CPU accumulator
+        total_px = 0
         with torch.no_grad():
 
             for batch in dl_va:
                 imgs = batch["image"].to(device)
                 gts  = batch["mask"].to(device)
+                total_px += gts.shape[0] * gts.shape[2] * gts.shape[3]
+                sum_pos = _accum_pos_counts(sum_pos, gts)
                 out  = model(imgs)
                 seg_logits = out[0] if isinstance(out, tuple) else out
                 seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once_flag=[])
@@ -486,13 +613,15 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                 dices = np.stack(dices, axis=0).mean(0)  # per-channel
                 dice_mean = float(dices.mean())
             else:
-                dices = np.zeros((out_ch,), dtype=np.float32); dice_mean = 0.0
+                dices = np.zeros((out_ch,), dtype=np.float32)
+                dice_mean = 0.0
+
+            # _print_pixel_ratios(sum_pos, total_px, class_names, phase="val")
 
             # erm_boundary_f1
             # Boundary F1 (BF1) for ERM segmentation measures how well the predicted membrane contour matches the ground-truth contour, treating boundary pixels as positives.
             # It computes precision/recall on boundary pixels within a small tolerance (e.g., 1–2 px) and reports their F1,
             #   emphasizing edge localization rather than region overlap
-
             erm_bf = float(np.mean(bf_list)) if bf_list else None
 
         # 1) Log TRAIN (loss only; we’re not computing train dice here)
@@ -501,7 +630,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
             phase="train",
             lr=opt.param_groups[0]["lr"],
             loss=tloss,
-            dice_vec=None,
+            dice_vec=tr_dices,
             class_names=class_names,
             writer=wcsv,
             file_handle=fcsv,
@@ -518,14 +647,13 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
             writer=wcsv,
             file_handle=fcsv,
             erm_bf=erm_bf,
-            tol=tol
         )
 
         # 3) Console print (nice single-line progress)
         if dices is not None and len(dices):
             pcs = " ".join(f"{n}:{float(d):.3f}" for n, d in zip(class_names, dices))
             print(
-                f"[ep {ep:03d}] train_loss={tloss:.4f}  val_dice={float(np.mean(dices)):.4f}  {pcs}  lr={opt.param_groups[0]['lr']:.2e}   "
+                f"[ep {ep:03d}] train_loss={tloss:.4f} train_dice={train_dice_mean:.4f} val_dice={float(np.mean(dices)):.4f}  {pcs}  lr={opt.param_groups[0]['lr']:.2e}   "
                 f"ERM-BF @ {tol}px={erm_bf:.3f}" if erm_bf is not None else "ERM-BF:NA"
                 )
         else:
@@ -538,9 +666,12 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
 
         # track best
         metric = dice_mean if mon_idx is None else float(dices[mon_idx])
-        if metric > best_metric:
+        if metric > best_metric + eps:
             best_metric = metric
+            epochs_no_improve = 0
             torch.save(model.state_dict(), best_path)
+        else:
+            epochs_no_improve += 1
 
         # periodic checkpoint to keep tests deterministic
         if ep % int(t.get("ckpt_every", 1)) == 0:
@@ -550,7 +681,14 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
 
         sched.step(metric)
 
+        if (ep >= min_epochs) and (epochs_no_improve >= patience):
+            print(f"[early-stop] no improvement for {patience} epochs. best={best_metric:.4f}")
+            break
+
+
     fcsv.close()
-    print(f"[train] finished. best={best_metric:.4f} → {best_path}")
+
+    label = ("mean" if mon_idx is None else monitor_class)
+    print(f"[train] finished. best_{label}={best_metric:.4f} → {best_path}")
     print(f"\nTRAINING results in : {exp_dir}\n")
     return {"exp_dir": exp_dir, "best": best_path, "best_score": best_metric}

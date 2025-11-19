@@ -73,6 +73,22 @@ def _build_model_from_cfg(cfg: Dict, out_channels: int):
     model_name = t.get("model","unetpp").lower()
     if model_name in ("unetpp","deeplabv3p"):
         model = _build_smp_model(model_name, t.get("encoder_name","resnet34"), t.get("encoder_weights","imagenet"), out_channels)
+
+        # Check if model loads pretrained weights
+        print(f"[enc] requested encoder_weights={t.get('encoder_weights', '<unset>')}")
+        # 2) If using timm under the hood, this exposes the pretrained recipe
+        pcfg = getattr(model.encoder, "pretrained_cfg", None)
+        print("[enc] pretrained_cfg:", None if pcfg is None else pcfg.get("tag", pcfg.get("hf_hub_id", "unknown")))
+        # 3) Sanity: distance to a fresh Kaiming init (should be large if pretrained)
+        with torch.no_grad():
+            w = model.encoder.conv1.weight.detach().cpu()
+            torch.manual_seed(123)
+            w_rand = torch.empty_like(w);
+            torch.nn.init.kaiming_normal_(w_rand, nonlinearity="relu")
+            delta = torch.norm(w - w_rand).item()
+            print(f"[enc] L2 delta vs fresh Kaiming: {delta:.4f}")
+
+        # With multihead phase
         if t.get("phase_head",{}).get("enabled", False) and len(cfg["train"].get("phase_labels",[]))>0:
             model = MultiTaskSegWithPhase(model, n_phases=len(cfg["train"]["phase_labels"]),
                                           enc_feats_hint=int(t.get("phase_head",{}).get("enc_feats_hint",512)))
