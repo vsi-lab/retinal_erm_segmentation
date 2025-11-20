@@ -13,7 +13,7 @@ from torch.utils.data import DataLoader
 from .dataset import SegPairDataset, build_augmentor_from_cfg, build_sample_weights_from_tags
 from models.models import _build_model_from_cfg, MultiTaskSegWithPhase
 from torch.utils.data import WeightedRandomSampler
-
+from .pred_qual_dump import _qual_dump
 
 def _case_from_path(p: str) -> str:
     parts = p.replace("\\", "/").split("/")
@@ -32,8 +32,6 @@ def _read_split_cases(txt_path: str) -> list[str]:
                     continue
                 cases.add(_case_from_path(ln))
     return sorted(cases)
-
-
 
 # ---------- Boundary-F1 helpers ----------
 def _boundary_map(mask01: np.ndarray) -> np.ndarray:
@@ -215,6 +213,16 @@ class TverskyLoss(torch.nn.Module):
 
 # ---------- metrics ----------
 def dice_per_channel(logits, targets, eps=1e-6):
+    """
+    logits: (B, C, H, W) raw scores
+    targets: (B, C, H, W) {0,1}
+    Reductions:
+      dim 0 -> batch
+      dim 2 -> height
+      dim 3 -> width
+    (we do NOT reduce dim 1 = channel)
+    Returns: np.ndarray shape (C,) with per-class Dice.
+    """
     probs = torch.sigmoid(logits)
     num = 2.0*(probs*targets).sum((0,2,3))
     den = (probs*probs).sum((0,2,3)) + (targets*targets).sum((0,2,3)) + eps
@@ -227,150 +235,7 @@ def _open_csv(path, header):
     w = csv.writer(f); w.writerow(header); f.flush()
     return f, w
 
-# ---------- QUAL VIS HELPERS ----------
 
-def _class_palette(class_names):
-    # BGR (cv2) colours chosen for contrast
-    base = {
-        "ERM": (40, 220, 40),           # green
-        "Forceps": (0, 165, 255),       # orange
-        "Light tool": (255, 200, 0),    # cyan-ish
-    }
-    # fallback colours if class name not in base
-    extras = [(255, 0, 255), (0, 255, 255), (255, 0, 0)]
-    pal = []
-    for i, n in enumerate(class_names):
-        pal.append(base.get(n, extras[i % len(extras)]))
-    return pal  # list of BGR tuples
-
-def _dice_np(pred_bin, gt_bin, eps=1e-6):
-    inter = (pred_bin & gt_bin).sum()
-    return (2.0 * inter + eps) / (pred_bin.sum() + gt_bin.sum() + eps)
-
-# ---------- NEW _qual_dump (per-class) ----------
-def _qual_dump(out_dir, step, logits, gts, rgbs, class_names, thr_list=None):
-    """
-    Writes a 4-up panel:
-      [ RGB | GT overlay (per-class colours) | Pred overlay | Legend (per-class Dice) ]
-    Shapes:
-      logits: [B, C, H, W] (raw)
-      gts:    [B, C, H, W] in {0,1}
-      rgbs:   [B, 3, H, W] in [0,1] or [0,255]
-    """
-    os.makedirs(out_dir, exist_ok=True)
-
-    with torch.no_grad():
-        B, C, H, W = logits.shape
-
-        # -------- resolve thresholds robustly --------
-        def _as_float_list(x, C, default=0.5):
-            # None -> all default
-            if x is None:
-                return [float(default)] * C
-            # cfg dict (common gotcha when caller passed the whole cfg)
-            if isinstance(x, dict):
-                tr = x.get("train", {}) if "train" in x else {}
-                v = tr.get("pred_threshold", default)
-                # could be scalar or list
-                if isinstance(v, (list, tuple)):
-                    try:
-                        vals = [float(t) for t in v]
-                    except Exception:
-                        vals = [float(default)] * C
-                    return vals + [float(default)] * max(0, C - len(vals))
-                else:
-                    try:
-                        f = float(v)
-                    except Exception:
-                        f = float(default)
-                    return [f] * C
-            # scalar (incl. numpy/str scalars)
-            try:
-                if isinstance(x, (float, int, np.floating, np.integer)) or (isinstance(x, str) and x.strip() != ""):
-                    return [float(x)] * C
-            except Exception:
-                pass
-            # iterable (list/tuple of per-class thresholds)
-            try:
-                vals = [float(t) for t in x]
-            except Exception:
-                vals = [float(default)] * C
-            if len(vals) < C:
-                vals += [float(default)] * (C - len(vals))
-            return vals
-
-        thr_vals = _as_float_list(thr_list, C, default=0.5)
-
-        # -------- tensors → cpu numpy --------
-        pr = torch.sigmoid(logits).detach().cpu().numpy()   # (B,C,H,W)
-        gt = gts.detach().cpu().numpy().astype(np.uint8)    # (B,C,H,W)
-        rgb = rgbs.detach().cpu().numpy()                    # (B,3,H,W)
-        if rgb.max() <= 1.01:
-            rgb = (rgb * 255.0).clip(0, 255)
-        rgb = rgb.astype(np.uint8).transpose(0, 2, 3, 1)     # (B,H,W,3)
-
-        palette = _class_palette(class_names)
-
-        for i in range(B):
-            # img = rgb[i].copy()
-            img_rgb = rgb[i].copy()  # (H,W,3) RGB
-            img = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)  # -> BGR for cv2
-            gt_i = gt[i]
-            pr_i = pr[i]
-
-            # --- coloured overlays (contours) for GT and Pred ---
-            gt_ov = img.copy()
-            pr_ov = img.copy()
-
-            dices = []
-            for c in range(C):
-                thr = thr_vals[c]
-                pred_bin = (pr_i[c] >= thr).astype(np.uint8)
-                pred_bin = cv2.morphologyEx(pred_bin, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-                gt_bin   = (gt_i[c] > 0).astype(np.uint8)
-
-                # Dice for legend (ignore empty/empty -> 1.0)
-                if gt_bin.sum() == 0 and pred_bin.sum() == 0:
-                    d = 1.0
-                else:
-                    d = float(_dice_np(pred_bin.astype(bool), gt_bin.astype(bool)))
-                dices.append(d)
-
-                color = palette[c]
-
-                # contours: GT (2px), Pred (1px) — thinner than before
-                for mask, canvas, thick in ((gt_bin, gt_ov, 1), (pred_bin, pr_ov, 1)):
-                    if mask.any():
-                        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                        if cnts:
-                            cv2.drawContours(canvas, cnts, -1, color, thickness=thick, lineType=cv2.LINE_AA)
-
-            # --- legend tile ---
-            legend = np.zeros_like(img) + 30  # dark background
-            y = 30
-            cv2.putText(legend, "Per-class Dice", (20, y), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (200, 200, 200), 2, cv2.LINE_AA)
-            y += 24
-            for c, (name, d) in enumerate(zip(class_names, dices)):
-                swatch = np.zeros((18, 18, 3), np.uint8)
-                swatch[:] = palette[c]
-                legend[y-15:y+3, 20:38] = swatch
-                txt = f"{name}: {d:.3f}"
-                cv2.putText(legend, txt, (48, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (220, 220, 220), 2, cv2.LINE_AA)
-                y += 26
-
-            # --- compose 4-up ---
-            gap = 10
-            tiles = [img, gt_ov, pr_ov, legend]
-            h = max(t.shape[0] for t in tiles)
-            tiles = [cv2.resize(t, (H, h)) if t.shape[1] != H else t for t in tiles]
-            panel = np.zeros((h, sum(t.shape[1] for t in tiles) + gap * (len(tiles) - 1), 3), np.uint8)
-            x = 0
-            for t in tiles:
-                w = t.shape[1]
-                panel[:, x:x+w] = t
-                x += w + gap
-
-            cv2.imwrite(os.path.join(out_dir, f"step{step:06d}_idx{i:02d}.jpg"), panel)
 
 def _accum_pos_counts(sum_pos: torch.Tensor, gts: torch.Tensor) -> torch.Tensor:
     # gts: (B,C,H,W) in {0,1}
@@ -493,6 +358,10 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
         model.train()
         tloss = 0.0
         tnum = 0
+        phase_correct = 0
+        phase_total = 0
+        n_phases = 4; label_counts_epoch = torch.zeros(n_phases, dtype=torch.long)
+        cm = torch.zeros(n_phases, n_phases, dtype=torch.long)
         for batch in dl_tr:
             imgs = batch["image"].to(device)
             gts  = batch["mask"].to(device)
@@ -502,6 +371,8 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                 if use_amp:
                     with torch.amp.autocast('cuda'):
                         seg_logits, phase_logits = model(imgs)
+                        phase_correct, phase_total, cm, label_counts_epoch = phase_eval(batch, device, phase_correct, phase_logits, phase_total, cm,label_counts_epoch, n_phases)
+
                         seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once)
 
                         with torch.no_grad():
@@ -527,6 +398,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                     scaler.update()
                 else:
                     seg_logits, phase_logits = model(imgs)
+                    phase_correct, phase_total, cm, label_counts_epoch = phase_eval(batch, device, phase_correct, phase_logits, phase_total, cm,label_counts_epoch, n_phases)
                     seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once)
                     with torch.no_grad():
                         train_dice_batches.append(dice_per_channel(seg_logits, gts))
@@ -549,6 +421,8 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                     with torch.amp.autocast('cuda'):
                         seg_logits = model(imgs)
                         seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once)
+                        with torch.no_grad():
+                            train_dice_batches.append(dice_per_channel(seg_logits, gts))
                         loss = dice_loss(seg_logits, gts) + _bce_logits(seg_logits, gts, bce_pos_w) #+ bce(seg_logits, gts)
                     scaler.scale(loss).backward()
                     scaler.step(opt)
@@ -556,6 +430,9 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                 else:
                     seg_logits = model(imgs)
                     seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once)
+                    with torch.no_grad():
+                        train_dice_batches.append(dice_per_channel(seg_logits, gts))
+
                     loss = dice_loss(seg_logits, gts) + _bce_logits(seg_logits, gts, bce_pos_w) #+ bce(seg_logits, gts)
                     loss.backward()
                     opt.step()
@@ -566,7 +443,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
 
             tloss += float(loss.item()); tnum += 1
             if (ep % max(1, int(t.get("qualitative_every", 1))) == 0) and (step % 50 == 0):
-                _qual_dump(os.path.join(exp_dir, "qual", "train"), step, seg_logits, gts, imgs, class_names)
+                _qual_dump(os.path.join(exp_dir, "qual", "train"), step, seg_logits, gts, imgs, class_names, None, img_paths=batch.get("image_path"))
             step += 1
         tloss /= max(1, tnum)
 
@@ -659,6 +536,11 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
         else:
             print(f"[ep {ep:03d}] train_loss={tloss:.4f}  (no val set)  lr={opt.param_groups[0]['lr']:.2e}")
 
+        phase_acc = phase_correct / max(1, phase_total)
+        maj_baseline = (label_counts_epoch.max().item() /
+                        max(1, label_counts_epoch.sum().item()))
+        print(f"[phase] acc={phase_acc:.3f} (maj baseline≈{maj_baseline:.3f}), total={phase_total}")
+
         # save ckpt(s)
         os.makedirs(os.path.join(exp_dir, "ckpts"), exist_ok=True)
         if ep % int(t.get("ckpt_every", 5)) == 0:
@@ -692,3 +574,18 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
     print(f"[train] finished. best_{label}={best_metric:.4f} → {best_path}")
     print(f"\nTRAINING results in : {exp_dir}\n")
     return {"exp_dir": exp_dir, "best": best_path, "best_score": best_metric}
+
+
+def phase_eval(batch, device, phase_correct: int, phase_logits, phase_total: int, cm, label_counts_epoch, n_phases):
+    ph = batch["phase"].to(device)
+    valid = ph >= 0
+    if valid.any():
+        pred = phase_logits.argmax(dim=1)
+        phase_correct += (pred[valid] == ph[valid]).sum().item()
+        phase_total += valid.sum().item()
+        # accumulate label counts and CM
+        label_counts_epoch += torch.bincount(ph[valid].cpu(), minlength=n_phases)
+        for t, p in zip(ph[valid].cpu().tolist(), pred[valid].cpu().tolist()):
+            cm[t, p] += 1
+
+    return phase_correct, phase_total, cm, label_counts_epoch

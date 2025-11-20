@@ -6,6 +6,7 @@ data_root: "/Users/saurav1/python/masters/arizona/2nd/fall/retinal_segmentation/
 # Safe working area for this run (local disk by default).
 #work_root: "/CHANGE/ME/work/retinal_segmentation_runs"
 work_root: "/Users/saurav1/python/masters/arizona/2nd/fall/retinal_segmentation/work_dir"
+run_id: "run1_2025-09-25"
 
 # Optional final sync target (e.g., your Google Drive shared folder). Empty string disables sync.
 final_sync_root: ""
@@ -16,7 +17,6 @@ allow_overwrite: true
 ## continue to add contents to existing folder.
 allow_append_to_existing: true
 dry_run: false
-run_id: "run1_2025-09-25"
 crop_using_masks: true
 
 # Cases/videos to process
@@ -172,20 +172,20 @@ train:
   phase_csv_path: "{work_root}/{run_id}/metadata/all_tags.csv"  # created by tags step
 
   # === model selection ===
-  model: "segformer_b0"               # one of: unetpp | deeplabv3p | segformer_b0 | segformer_b2
+  model: "deeplabv3p"               # one of: unetpp | deeplabv3p | segformer_b0 | segformer_b2
   encoder_name: "resnet50"      # for SMP backbones (unetpp/deeplabv3p); e.g., resnet34 | resnet50
   encoder_weights: "imagenet"   # SMP: "imagenet" or null
   phase_head:
     enabled: true               # Track C (multi-task)
-    lambda: 0.3                 # weight for phase CE loss
+    lambda: 0.05 #  0.3                 # weight for phase CE loss
     enc_feats_hint: 512         # encoder C5 channels (512 for R34, 2048 for R50). Autodetected if possible.
     #    Loss: L = L_seg + λ·CE_phase, λ≈0.3.
 
   batch_size: 4
 #  epochs: 80
-  epochs: 20
+  epochs: 40
   early_stop_patience: 10
-  early_stop_min_epochs: 10
+  early_stop_min_epochs: 5
 
   lambda_tversky: 0.0  # 0 disabled, else 0.1 - 0.25
   oversample_membrane: true
@@ -199,7 +199,7 @@ train:
   #  Per-channel multiplier on the positive term of Binary CrossEnr.
   #	 With [3.0, 1.0, 1.0]  telling the loss: “penalize ERM false-negatives ~3× more than the others.”
   class_weights: [3.0, 1.0, 1.0]   # per positive channel (ERM, Forceps, Light tool); ignored if binary
-  monitor_class: "ERM"          # which class to monitor primarily for “best.pt”, ERM or mean (Dice)
+  monitor_class: mean          # which class to monitor primarily for “best.pt”, ERM or mean (Dice)
 
   # === augmentations (kept in parity with preview) ===
   augment:
@@ -226,10 +226,10 @@ metrics:
 
 # Split by case (avoid leakage)
 splits:
-#  train: ["case1", "case2", "case3", "case4"]
-#  val:   ["case5"]
-#  test:  ["case6", "case7"]
-
-  train: ["case2", "case3", "case4"]
+  train: ["case1", "case2", "case3", "case4"]
   val:   ["case5"]
-  test:  ["case6"]
+  test:  ["case6", "case7"]
+#
+#  train: ["case2", "case3", "case4"]
+#  val:   ["case5"]
+#  test:  ["case6"]

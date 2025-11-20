@@ -5,8 +5,11 @@ from typing import Dict
 from torch.utils.data import DataLoader
 
 from .dataset import SegPairDataset, build_augmentor_from_cfg
-from .train import _build_model_from_cfg, dice_per_channel
-from .train import _select_device, _qual_dump, _bfscore
+from models.models import _build_model_from_cfg
+from .train import dice_per_channel
+from .train import _select_device, _bfscore
+from .pred_qual_dump import _qual_dump
+
 import cv2
 import time
 
@@ -125,7 +128,7 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 6) -> Dict[str, flo
             # Previews
             if save_previews and s_idx < save_previews:
                 if _qual_dump is not None:
-                    _qual_dump(previews_dir, s_idx, logits, gts, imgs, class_names, cfg)
+                    _qual_dump(previews_dir, s_idx, logits, gts, imgs, class_names, cfg, img_paths=batch.get("image_path"))
                 else:
                     _fallback_dump(previews_dir, s_idx, logits, gts, imgs, class_names, cfg)
                 s_idx += 1

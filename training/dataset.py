@@ -133,6 +133,8 @@ class SegPairDataset(Dataset):
         self.phase_to_idx = {p:i for i,p in enumerate(self.phase_labels)}
         self.phase_map = {}  # "case_id/image_name" -> phase_idx
         phase_csv = tcfg.get("phase_csv_path", None)
+        if phase_csv:
+            phase_csv = phase_csv.format(**cfg)
         if tcfg.get("phase_head", {}).get("enabled", False) and phase_csv and os.path.isfile(phase_csv):
             # lazy CSV read (no pandas)
             with open(phase_csv, "r") as f:
