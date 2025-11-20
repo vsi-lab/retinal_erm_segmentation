@@ -15,46 +15,64 @@ from models.models import _build_model_from_cfg, MultiTaskSegWithPhase
 from torch.utils.data import WeightedRandomSampler
 from .pred_qual_dump import _qual_dump
 
+def _fmt_hms(secs: float) -> str:
+    m, s = divmod(int(secs), 60)
+    h, m = divmod(m, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
 
-# ==== Present-only & FP-rate helpers ====
+
 def _compute_present_only_and_fp_metrics(
     probs: torch.Tensor,   # (N,C,H,W) sigmoid already
     targets: torch.Tensor, # (N,C,H,W) 0/1 float
-    class_names,
     fp_min_pixels: int = 50,
-    thr: float = 0.5,
+    thr: float | list = 0.5,   # float or per-class list
 ):
     """
     Returns:
-      present_dice: np.ndarray shape (C,), NaN if no-present frames for that class
-      fp_rate:      np.ndarray shape (C,), fraction of GT-absent frames with > fp_min_pixels predicted
+      present_dice: np.ndarray (C,), NaN if no-present frames for that class
+      fp_rate:      np.ndarray (C,), fraction of GT-absent frames with > fp_min_pixels predicted
       present_mean: float, mean of present-only dice over classes (ignores NaNs)
+
+    Notes:
+      - Dice here is 'micro' over all GT-present images (sums pooled across frames).
+        If you prefer macro (mean of per-image dice), I can switch it.
     """
+
+    # thr=0.5
     with torch.no_grad():
         N, C, H, W = probs.shape
-        pr_bin = (probs > thr).float()
+
+        # Per-class thresholds
+        if isinstance(thr, (list, tuple, np.ndarray)):
+            thr_t = torch.as_tensor(thr, device=probs.device, dtype=probs.dtype).view(1, C, 1, 1)
+        else:
+            thr_t = torch.full((1, C, 1, 1), float(thr), device=probs.device, dtype=probs.dtype)
+
+        pr_bin = (probs > thr_t)  # bool
+
         present_dice = []
         fp_rate = []
-        for c in range(C):
-            gt_c = targets[:, c] > 0.5
-            pr_c = pr_bin[:, c] > 0.5
 
-            present_mask = gt_c.any(dim=(1, 2))  # which images actually contain class c
-            neg_mask = ~present_mask
-            # present-only soft dice
-            if present_mask.any():
+        for c in range(C):
+            gt_c = (targets[:, c] > 0.5)          # (N,H,W) bool
+            pr_c = pr_bin[:, c]                   # (N,H,W) bool
+
+            present_mask = gt_c.any(dim=(1, 2))   # (N,) bool  # GT-present frames
+            neg_mask = ~present_mask                # GT-absent frames
+
+            # present-only soft dice (micro across present frames)
+            if present_mask.any().item():
                 p = probs[present_mask, c]
                 g = targets[present_mask, c]
                 num = 2.0 * (p * g).sum()
                 den = (p * p).sum() + (g * g).sum() + 1e-6
-                present_dice.append(float((num / den).cpu()))
+                present_dice.append((num / den).item())
             else:
                 present_dice.append(float("nan"))
 
             # negative-frame FP rate
-            if neg_mask.any():
-                # for each neg frame, count positive pixels
-                pos_pix = pr_c[neg_mask].sum(dim=(1, 2))  # per-image
+            if neg_mask.any().item():
+                pos_pix = pr_c[neg_mask].sum(dim=(1, 2))  # per-image count of predicted pixels # predicted positive pixels per neg frame
                 fp = (pos_pix > fp_min_pixels).float().mean().item()
                 fp_rate.append(fp)
             else:
@@ -62,10 +80,7 @@ def _compute_present_only_and_fp_metrics(
 
         present_dice = np.array(present_dice, dtype=np.float32)
         fp_rate = np.array(fp_rate, dtype=np.float32)
-        if np.all(np.isnan(present_dice)):
-            present_mean = float("nan")
-        else:
-            present_mean = float(np.nanmean(present_dice))
+        present_mean = float(np.nanmean(present_dice)) if not np.all(np.isnan(present_dice)) else float("nan")
         return present_dice, fp_rate, present_mean
 
 
@@ -212,23 +227,45 @@ def _align_logits_targets(seg_logits, gts, out_ch: int, debug_once_flag: list):
 
     return seg_logits, gts
 
-def _log_csv_row(ep, phase, lr, loss, dice_vec, class_names, writer, file_handle, erm_bf=None):
-    """
-    Writes one row into train_log.csv with optional per-class Dice.
-    If dice_vec is None, the 'dice_mean' and per-class columns are left blank.
-    """
-    row = [ep, phase, f"{lr:.6f}", ("" if loss is None else f"{loss:.5f}")]
+def _log_csv_row(
+    ep, phase, lr, loss, dice_vec, class_names, writer, file_handle,
+    erm_bf=None, epoch_time_sec=None
+):
+    row = [ep, phase, f"{lr:.6f}"]
+    # write epoch time only on the 'train' row (blank for 'val' row)
+    row.append("" if (epoch_time_sec is None or phase != "train") else f"{epoch_time_sec:.2f}")
+    row.append("" if loss is None else f"{loss:.5f}")
+
     if dice_vec is None:
         row.append("")  # dice_mean
         row += [""] * len(class_names)
-        row += [f"{float(erm_bf):.5f}"] if erm_bf is not None else ["", ""]
     else:
-        dice_mean = float(dice_vec.mean())
-        row.append(f"{dice_mean:.5f}")
-        row += [f"{float(d):.5f}" for d in dice_vec]
-        row += [f"{float(erm_bf):.5f}"] if erm_bf is not None else ["", ""]
+        import numpy as np
+        dice_arr = np.array(dice_vec, dtype=float)
+        row.append(f"{dice_arr.mean():.5f}")  # dice_mean
+        row += [f"{v:.5f}" for v in dice_arr]
+
+    row.append("" if erm_bf is None else f"{erm_bf:.5f}")
     writer.writerow(row)
     file_handle.flush()
+
+# def _log_csv_row(ep, phase, lr, loss, dice_vec, class_names, writer, file_handle, erm_bf=None, epoch_time_sec=None):
+#     """
+#     Writes one row into train_log.csv with optional per-class Dice.
+#     If dice_vec is None, the 'dice_mean' and per-class columns are left blank.
+#     """
+#     row = [ep, phase, f"{lr:.6f}", ("" if loss is None else f"{loss:.5f}")]
+#     if dice_vec is None:
+#         row.append("")  # dice_mean
+#         row += [""] * len(class_names)
+#         row += [f"{float(erm_bf):.5f}"] if erm_bf is not None else ["", ""]
+#     else:
+#         dice_mean = float(dice_vec.mean())
+#         row.append(f"{dice_mean:.5f}")
+#         row += [f"{float(d):.5f}" for d in dice_vec]
+#         row += [f"{float(erm_bf):.5f}"] if erm_bf is not None else ["", ""]
+#     writer.writerow(row)
+#     file_handle.flush()
 
 def _select_device(name: str = "auto") -> torch.device:
     if name == "auto":
@@ -408,7 +445,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
         json.dump(cfg, f, indent=2)
 
     fcsv, wcsv = _open_csv(os.path.join(exp_dir, "logs", "train_log.csv"),
-                           ["epoch", "phase", "lr", "loss", "dice_mean"] + [f"dice_{n}" for n in class_names] + [f"ERM Boundary F1 @{tol}px"])
+                           ["epoch", "phase", "lr", "epoch_time_sec", "loss", "dice_mean"] + [f"dice_{n}" for n in class_names] + [f"ERM Boundary F1 @{tol}px"])
     best_metric, best_path = -1.0, os.path.join(exp_dir, "ckpts", "best.pt")
 
     # AMP only on CUDA; plain FP on CPU/MPS
@@ -430,6 +467,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
 
     step = 0
     for ep in range(1, epochs + 1):
+        ep_t0 = time.time()
         train_dice_batches = []
         # ---- train ----
         model.train()
@@ -594,14 +632,10 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                                             zip(class_names, zip(val_present_counts_ref, n_present_per_class)))
                         print(f"[warn] GT-present counts changed vs first epoch (val): {warn_str}")
 
-                #
-
-
-
-
 
                 present_dice, fp_rate, present_mean = _compute_present_only_and_fp_metrics(
-                    probs_all, gts_all, class_names, fp_min_pixels=fp_min_pixels, thr=0.5
+                    probs_all, gts_all, fp_min_pixels=fp_min_pixels,
+                    thr=cfg["metrics"]["thresholds"]
                 )
 
                 # ERM Boundary-F1 on GT-present frames only
@@ -624,6 +658,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                 present_mean = float("nan")
                 erm_bf = None
 
+        ep_secs = time.time() - ep_t0
 
         # 1) Log TRAIN (loss only; we’re not computing train dice here)
         _log_csv_row(
@@ -634,7 +669,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
             dice_vec=tr_dices,
             class_names=class_names,
             writer=wcsv,
-            file_handle=fcsv,
+            file_handle=fcsv, epoch_time_sec=ep_secs
         )
 
         # 2) Log VAL (dice per class)
@@ -647,7 +682,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
             class_names=class_names,
             writer=wcsv,
             file_handle=fcsv,
-            erm_bf=erm_bf,
+            erm_bf=erm_bf, epoch_time_sec=ep_secs
         )
 
         # 3) Console print (nice single-line progress)
@@ -667,7 +702,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
         fps_line = " ".join(
             f"{n}:{(np.nan if np.isnan(v) else float(v)):.3f}" for n, v in zip(class_names, fp_rate)
         )
-        print(f"        [present in frames only val stats to report]: dice_mean={present_mean if not np.isnan(present_mean) else float('nan'):.4f}  [{pcs_present}]  "
+        print(f"        [present in frames only val stats to report]: dice_mean={present_mean if not np.isnan(present_mean) else float('nan'):.4f}  [{pcs_present}] t={_fmt_hms(ep_secs)}\n "
                 # TODO : enable later after fixing.
               # f"FP_rate [{fps_line}]  ERM-BF@{tol}px={(f'{erm_bf:.3f}' if erm_bf is not None else 'NA')}"
               )

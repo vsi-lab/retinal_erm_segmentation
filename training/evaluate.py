@@ -1,7 +1,12 @@
+import math
 import os, json, glob
+import time
+
 import numpy as np
 import torch
 from typing import Dict
+
+from torch.utils.data import DataLoader
 
 from .dataset import SegPairDataset, build_augmentor_from_cfg
 from models.models import _build_model_from_cfg
@@ -10,6 +15,12 @@ from .train import _select_device, _bfscore
 from .pred_qual_dump import _qual_dump
 
 import cv2
+
+def dice_per_channel_hard(pb, gb, eps=1e-6):
+    # pb, gb: (N,C,H,W) in {0,1}
+    num = 2.0 * (pb * gb).sum(dim=(0,2,3))
+    den = pb.sum(dim=(0,2,3)) + gb.sum(dim=(0,2,3)) + eps
+    return (num / den).detach().cpu().numpy()
 
 
 def _device():
@@ -74,37 +85,58 @@ def _fallback_dump(out_dir, idx, logits, gts, imgs, class_names, cfg=None):
 
 def run(cfg: Dict, split: str = "test", save_previews: int = 6) -> Dict[str, float]:
     """
-    Evaluate on a split. Returns dict of per-class Dice (present-only; see JSON).
-    Prints:
-      - mean Dice (all-frames)
-      - per-class Dice (all-frames)
-      - mean Dice (present-only)
-      - per-class Dice (present-only)
-      - ERM Boundary-F1 (present-only) and (all-frames)
-      - FP-rate per class on absent frames (>= fp_min_pixels)
+    Evaluate on a split. Returns dict of per-class Dice (all-frames).
+    Also prints/saves:
+      • present-only Dice (ignoring frames where a class is absent),
+      • per-class FP-rate on GT-absent frames (>= fp_min_pixels),
+      • ERM Boundary-F1 for both 'all' and 'present-only' (using same thresholds).
     """
-    import time, json, os, numpy as np, torch
-    from torch.utils.data import DataLoader
+    # --- helpers (local; avoid cross-file deps) ---
+    def _nan_to_none(x: float | None):
+        if x is None:
+            return None
+        try:
+            return None if (x != x) else float(x)  # NaN check via x!=x
+        except:
+            return None
 
+    def _dice_soft(pb: torch.Tensor, gb: torch.Tensor, eps: float = 1e-6) -> float:
+        # pb, gb: (N,H,W) or (M,H,W) floats in [0,1]
+        num = 2.0 * (pb * gb).sum()
+        den = (pb * pb).sum() + (gb * gb).sum() + eps
+        return float((num / den).cpu())
+
+    def _bf_all_definition(p_bin: np.ndarray, g_bin: np.ndarray, tol_px: int) -> float:
+        """
+        'All-frames' BF1:
+          - empty pred & empty GT  → 1.0
+          - empty pred & non-empty GT, or non-empty pred & empty GT → 0.0
+          - both non-empty → standard boundary F1.
+        """
+        has_p = bool(p_bin.any())
+        has_g = bool(g_bin.any())
+        if not has_p and not has_g:
+            return 1.0
+        if not has_p and has_g:
+            return 0.0
+        if has_p and not has_g:
+            return 0.0
+        # both present
+        return _bfscore(p_bin, g_bin, tol_px)
+
+    # --- config & data ---
     t = cfg["train"]
     use_binary = bool(t.get("use_binary_masks", False))
-    class_names = [t.get("binary_class_name","ERM")] if use_binary else t.get("class_names")
+    class_names = [t.get("binary_class_name", "ERM")] if use_binary else t.get("class_names")
     out_ch = 1 if use_binary else len(class_names)
     erm_idx = 0 if use_binary else class_names.index("ERM")
 
-    # --- thresholds: optional per-class list in cfg.metrics.thresholds ---
-    mcfg = cfg.get("metrics", {}) or {}
-    thr_cfg = mcfg.get("thresholds", None)
-    if thr_cfg is None:
-        thr_list = [0.5] * out_ch
-    elif isinstance(thr_cfg, (int, float)):
-        thr_list = [float(thr_cfg)] * out_ch
-    else:
-        thr_list = [float(x) for x in thr_cfg] + [0.5] * max(0, out_ch - len(thr_cfg))
-    thr_t = None  # lazy tensor on device later
-
-    tol_px = int(mcfg.get("boundary_tol_px", 2))
-    fp_min_pixels = int(mcfg.get("fp_min_pixels", 50))
+    tol_px = int(cfg.get("metrics", {}).get("boundary_tol_px", 2))
+    thr_list = cfg.get("metrics", {}).get("thresholds", [0.5] * out_ch)
+    if len(thr_list) != out_ch:
+        # pad/trim to length out_ch for safety
+        thr_list = (list(thr_list) + [0.5] * out_ch)[:out_ch]
+    fp_min_pixels = int(cfg.get("metrics", {}).get("fp_min_pixels", 50))
 
     run_root = os.path.join(cfg["work_root"], cfg["run_id"])
     split_txt = os.path.join(run_root, "splits", f"{split}.txt")
@@ -113,14 +145,14 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 6) -> Dict[str, flo
         cfg,
         split_txt=split_txt,
         transform=build_augmentor_from_cfg(cfg, for_val=True, target_sz=cfg["resize"]["target_size"]),
-        for_val=True
+        for_val=True,
     )
     dl = DataLoader(ds, batch_size=2, shuffle=False, num_workers=int(t.get("num_workers", 4)))
 
     device = _device()
     model = _build_model_from_cfg(cfg, out_ch).to(device)
     ckpt = _find_best_ckpt(cfg)
-    print(f"[info] Loading checkpoint {ckpt}")
+    print(f"Using checkpoint: {ckpt}")
     model.load_state_dict(torch.load(ckpt, map_location="cpu"))
     model.eval()
 
@@ -129,15 +161,10 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 6) -> Dict[str, flo
     previews_dir = os.path.join(base_out_dir, "qual")
     os.makedirs(previews_dir, exist_ok=True)
 
-    # Accumulators
-    dice_all_list = []     # all-frames dice vectors
-    dice_pres_list = []    # present-only dice vectors (masked later)
-    pres_counts = np.zeros((out_ch,), dtype=np.int64)
-    abs_counts  = np.zeros((out_ch,), dtype=np.int64)
-    fp_counts   = np.zeros((out_ch,), dtype=np.int64)
-
-    bf_present = []        # ERM present-only BF1
-    bf_all = []            # ERM all-frames BF1
+    # accumulators
+    dices_batches = []     # classic all-frames soft Dice per batch
+    probs_list = []        # to build present-only & FP metrics (concatenate later)
+    gts_list = []
 
     with torch.no_grad():
         s_idx = 0
@@ -148,67 +175,14 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 6) -> Dict[str, flo
             out = model(imgs)
             logits = out[0] if isinstance(out, (tuple, list)) else out
 
-            # all-frames Dice (soft, no threshold)
-            dice_all_list.append(dice_per_channel(logits, gts))
+            # classic batch Dice (all frames; same as before)
+            dices_batches.append(dice_per_channel(logits, gts))
 
-            # per-class presence mask for present-only stats
-            gt_bin = (gts > 0.5)
-            pres_vec = gt_bin.flatten(2).any(dim=2).sum(0).cpu().numpy()  # (C,)
-            pres_counts += pres_vec
-            abs_counts  += ( (gt_bin.flatten(2).any(dim=2).sum(0) == 0).cpu().numpy().astype(np.int64) )
+            # stash for present-only/FP/BF metrics
+            probs_list.append(torch.sigmoid(logits).cpu())
+            gts_list.append(gts.cpu())
 
-            # thresholds tensor on device (once)
-            if thr_t is None:
-                thr_t = torch.tensor(thr_list, device=device, dtype=logits.dtype).view(1, -1, 1, 1)
-            pr_bin = (torch.sigmoid(logits) > thr_t).float()
-
-            # FP counts on absent frames (per class)
-            # Frame is "absent" for class c if no GT positive pixels.
-            # Count as FP if predicted positives >= fp_min_pixels
-            pred_pos_px = (pr_bin > 0.5).flatten(2).sum(2).cpu().numpy()  # (B,C)
-            gt_has_pos  = gt_bin.flatten(2).any(dim=2).cpu().numpy()       # (B,C)
-            for c in range(out_ch):
-                absent_rows = np.where(gt_has_pos[:, c] == 0)[0]
-                abs_counts[c] += len(absent_rows) - 0  # (already added above per-batch; keep if you want separate)
-                if len(absent_rows):
-                    fp_counts[c] += int((pred_pos_px[absent_rows, c] >= fp_min_pixels).sum())
-
-            # present-only Dice accumulation: mask away classes absent in GT for this batch
-            # We compute dice for the batch, then zero-out classes that are absent in all items of the batch.
-            d_this = dice_per_channel(logits, gts)  # (C,)
-            # For present-only averaging, add per-class dice only for items where class is present:
-            # Do it item-wise to be exact:
-            per_item_dice = []
-            probs = torch.sigmoid(logits)
-            for i in range(logits.shape[0]):
-                di = dice_per_channel(logits[i:i+1], gts[i:i+1])  # (C,)
-                # keep only classes present in this item
-                present_mask = gt_bin[i].flatten(1).any(dim=1).cpu().numpy().astype(bool)  # (C,)
-                di_present = np.where(present_mask, di, np.nan)
-                per_item_dice.append(di_present)
-            per_item_dice = np.vstack(per_item_dice)  # (B,C)
-            dice_pres_list.append(per_item_dice)
-
-            # ERM Boundary-F1 (present-only + all-frames)
-            gt_np = gt_bin.cpu().numpy().astype(np.uint8)
-            pr_np = pr_bin.cpu().numpy().astype(np.uint8)
-            for i in range(pr_np.shape[0]):
-                p_erm = pr_np[i, erm_idx]
-                g_erm = gt_np[i, erm_idx]
-                g_sum = int(g_erm.sum())
-                p_sum = int(p_erm.sum())
-                # present-only
-                if g_sum > 0:
-                    bf_present.append(_bfscore(p_erm, g_erm, tol_px))
-                # all-frames: empty/empty=1.0, empty/pred>0=0.0, else normal BF
-                if g_sum == 0 and p_sum == 0:
-                    bf_all.append(1.0)
-                elif g_sum == 0 and p_sum > 0:
-                    bf_all.append(0.0)
-                else:
-                    bf_all.append(_bfscore(p_erm, g_erm, tol_px))
-
-            # Previews
+            # previews (keep your existing behavior)
             if save_previews and s_idx < save_previews:
                 if _qual_dump is not None:
                     _qual_dump(previews_dir, s_idx, logits, gts, imgs, class_names, cfg, img_paths=batch.get("image_path"))
@@ -216,58 +190,110 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 6) -> Dict[str, flo
                     _fallback_dump(previews_dir, s_idx, logits, gts, imgs, class_names, cfg)
                 s_idx += 1
 
-    # --- reduce / report ---
-    dice_all = np.stack(dice_all_list, 0).mean(0) if len(dice_all_list) else np.zeros((out_ch,), np.float32)
-
-    # present-only mean: ignore NaNs (classes absent in an item)
-    if dice_pres_list:
-        pres_concat = np.vstack(dice_pres_list)  # (N_items, C) with NaNs for absent
-        dice_present = np.nanmean(pres_concat, axis=0)
+    # === All-frames Dice (unchanged semantics) ===
+    if dices_batches:
+        dices_all = np.stack(dices_batches, 0).mean(0)  # per-class
+        mean_dice_all = float(dices_all.mean())
     else:
-        dice_present = np.zeros((out_ch,), np.float32)
+        dices_all = np.zeros((out_ch,), dtype=np.float32)
+        mean_dice_all = 0.0
 
-    per_class_all = {n: float(v) for n, v in zip(class_names, dice_all)}
-    per_class_present = {n: float(v) for n, v in zip(class_names, dice_present)}
+    # === Present-only Dice + FP-rate + BF1 ===
+    if probs_list:
+        probs_all = torch.cat(probs_list, dim=0)   # (N,C,H,W)
+        gts_all   = torch.cat(gts_list,   dim=0)   # (N,C,H,W)
 
-    mean_dice_all = float(np.mean(dice_all)) if len(dice_all) else 0.0
-    mean_dice_present = float(np.nanmean(dice_present)) if np.isfinite(dice_present).any() else 0.0
+        # thresholds per class
+        thr = torch.tensor(thr_list, device=probs_all.device, dtype=probs_all.dtype).view(1, -1, 1, 1)
+        pr_bin = (probs_all > thr).float()
+        gt_bin = (gts_all > 0.5).float()
 
-    # FP-rate on absent frames (per class)
-    fp_rate = {}
-    for c, name in enumerate(class_names):
-        denom = int(abs_counts[c]) if int(abs_counts[c]) > 0 else 0
-        fp_rate[name] = (float(fp_counts[c]) / denom) if denom > 0 else None
+        # present-only soft Dice
+        present_dice = np.full((out_ch,), np.nan, dtype=np.float32)
+        for c in range(out_ch):
+            present_mask = gt_bin[:, c].any(dim=(1, 2))
+            if present_mask.any():
+                p = probs_all[present_mask, c]
+                g = gts_all[present_mask, c]
+                present_dice[c] = _dice_soft(p, g)
 
-    # ERM BF1s
-    erm_bf_present = float(np.mean(bf_present)) if len(bf_present) else None
-    erm_bf_all = float(np.mean(bf_all)) if len(bf_all) else None
+        present_mean = float(np.nanmean(present_dice)) if not np.all(np.isnan(present_dice)) else float("nan")
 
-    # Print
-    print(f"[eval] {split}_dice(all-frames)={mean_dice_all:.4f}  " +
-          "  ".join([f"{k}:{v:.3f}" for k, v in per_class_all.items()]) +
-          (f"  ERM-BF(all) @{tol_px}px:{erm_bf_all:.3f}" if erm_bf_all is not None else "  ERM-BF(all):NA"))
-    print(f"[eval] {split}_dice(present-only)={mean_dice_present:.4f}  " +
-          "  ".join([f"{k}:{v:.3f}" for k, v in per_class_present.items()]) +
-          (f"\n[eval] ERM-BF(present-only:to report) @{tol_px}px:{erm_bf_present:.3f} " if erm_bf_present is not None else " [eval] ERM-BF(present-only):NA"))
-    # print("[eval] test_fp_rate(absent>={:d}px)  ".format(fp_min_pixels) +
-    #       "  ".join([f"{k}:{('NA' if v is None else f'{v:.3f}')}" for k, v in fp_rate.items()]))
-    print(f"\nEVAL results in {base_out_dir}\n")
+        # FP-rate on GT-absent frames (per class)
+        fp_rate = np.full((out_ch,), np.nan, dtype=np.float32)
+        for c in range(out_ch):
+            neg_mask = ~gt_bin[:, c].any(dim=(1, 2))
+            if neg_mask.any():
+                pos_pix = pr_bin[neg_mask, c].sum(dim=(1, 2))  # per-image pixel count
+                fp_rate[c] = float((pos_pix > fp_min_pixels).float().mean().cpu())
 
-    # Persist
-    with open(os.path.join(base_out_dir, "metrics.json"), "w") as f:
-        json.dump({
-            "split": split,
-            "mean_dice_all": mean_dice_all,
-            "per_class_dice_all": per_class_all,
-            "mean_dice_present": mean_dice_present,
-            "per_class_dice_present": per_class_present,
-            "erm_boundary_f1_present": erm_bf_present,
-            "erm_boundary_f1_all": erm_bf_all,
+        # ERM Boundary-F1 (both definitions) using SAME thresholds
+        bf_all_vals, bf_present_vals = [], []
+        erm_thr = float(thr.view(-1)[erm_idx].cpu())
+        p_maps = (probs_all[:, erm_idx] > erm_thr).float().cpu().numpy().astype(np.uint8)
+        g_maps = (gts_all[:,   erm_idx] > 0.5).float().cpu().numpy().astype(np.uint8)
+        for i in range(p_maps.shape[0]):
+            bfa = _bf_all_definition(p_maps[i], g_maps[i], tol_px)
+            if bfa is not None:
+                bf_all_vals.append(bfa)
+            if g_maps[i].any():
+                bfp = _bfscore(p_maps[i], g_maps[i], tol_px)
+                if bfp is not None:
+                    bf_present_vals.append(bfp)
+
+        erm_bf_all     = float(np.mean(bf_all_vals))     if bf_all_vals     else None
+        erm_bf_present = float(np.mean(bf_present_vals)) if bf_present_vals else None
+    else:
+        present_dice = np.full((out_ch,), np.nan, dtype=np.float32)
+        present_mean = float("nan")
+        fp_rate = np.full((out_ch,), np.nan, dtype=np.float32)
+        erm_bf_all = None
+        erm_bf_present = None
+
+    # === Console ===
+    pcs_all = "  ".join(f"{n}:{float(d):.3f}" for n, d in zip(class_names, dices_all))
+    print(f"[eval] {split}_dice(all-frames)={mean_dice_all:.4f}  {pcs_all}  ERM-BF(all) @{tol_px}px:{('NA' if erm_bf_all is None else f'{erm_bf_all:.3f}')}")
+
+    def _fmt_present(v):  # pretty-print NaN as N/A
+        return "N/A" if (v != v) else f"{float(v):.3f}"
+
+    pcs_present = "  ".join(f"{n}:{_fmt_present(present_dice[i])}" for i, n in enumerate(class_names))
+    print(f"[eval] {split}_dice(present-only)={('nan' if present_mean!=present_mean else f'{present_mean:.4f}')}  {pcs_present}")
+    print(f"[eval] ERM-BF(present-only) @{tol_px}px:{('NA' if erm_bf_present is None else f'{erm_bf_present:.3f}')}")
+
+    # present_counts = {n: int((gt_bin[:, i].any(dim=(1, 2))).sum()) for i, n in enumerate(class_names)}
+    # only available if we actually built gt_bin above
+    if probs_list:
+        present_counts = {n: int((gt_bin[:, i].any(dim=(1, 2))).sum()) for i, n in enumerate(class_names)}
+        print("        [val GT-present counts] " + " ".join(f"{n}:{present_counts[n]}" for n in class_names))
+    else:
+        print("        [val GT-present counts] (no samples in split)")
+
+
+    fps_line = "  ".join(f"{n}:{_fmt_present(fp_rate[i])}" for i, n in enumerate(class_names))
+    print(f"[eval] {split}_fp_rate(absent>={fp_min_pixels}px)  {fps_line}")
+
+    # === JSON (make it match the console numbers exactly) ===
+    metrics = {
+        "split": split,
+        "thresholds": {n: thr_list[i] for i, n in enumerate(class_names)},
+        "all_frames": {
+            "mean_dice": mean_dice_all,
+            "per_class_dice": {n: float(dices_all[i]) for i, n in enumerate(class_names)},
+            "erm_bf1_all": _nan_to_none(erm_bf_all),
             "boundary_tol_px": tol_px,
-            "fp_rate_absent_min_px": fp_min_pixels,
-            "fp_rate_per_class": fp_rate,
-            "thresholds": {n: thr for n, thr in zip(class_names, thr_list)}
-        }, f, indent=2)
+        },
+        "present_only": {
+            "mean_dice": _nan_to_none(present_mean),
+            "per_class_dice": {n: _nan_to_none(float(present_dice[i])) for i, n in enumerate(class_names)},
+            "erm_bf1_present": _nan_to_none(erm_bf_present),
+        },
+        "fp_rate_absent": {n: _nan_to_none(float(fp_rate[i])) for i, n in enumerate(class_names)},
+    }
 
-    # Return present-only per-class dice by default (often preferred for imbalanced data)
-    return per_class_present
+    with open(os.path.join(base_out_dir, "metrics.json"), "w") as f:
+        json.dump(metrics, f, indent=2)
+
+    print(f"\nEVAL results in {base_out_dir}\n")
+    # Return the classic all-frames per-class dict (kept for backward compatibility)
+    return {n: float(dices_all[i]) for i, n in enumerate(class_names)}

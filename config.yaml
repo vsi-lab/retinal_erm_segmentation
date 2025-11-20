@@ -222,7 +222,7 @@ train:
 
 metrics:
   boundary_tol_px: 3        # Max pixel offset allowed between predicted and GT edges when computing Boundary-F1.
-  thresholds: [0.4, 0.5, 0.5]  # Per-class sigmoid cutoffs for binarizing masks [ERM, Forceps, Light tool].
+  thresholds: [0.5, 0.5, 0.5]  # Per-class sigmoid cutoffs for binarizing masks [ERM, Forceps, Light tool].
   fp_min_pixels: 50         # Ignore ERM/instrument blobs smaller than 50 px when counting false positives on absent frames.
 
 # Split by case (avoid leakage)

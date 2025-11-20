@@ -71,23 +71,43 @@ def _write_config(work_root: Path, run_id: str, data_root: Path) -> dict:
             "target_size": [512, 512]
         },
         "train": {
-            "model": "unetpp",  # keep it simple for smoke test
-            "target_size": [64, 64],  # small for speed
-            "epochs": 1,
+            "use_maskcrop": False,
+            "use_binary_masks": False,
+            "class_names": [
+                "ERM",
+                "Forceps",
+                "Light tool"
+            ],
+            "class_index_map": {
+                "ERM": 1,
+                "Light tool": 2,
+                "Forceps": 3
+            },
+            "model": "unetpp",
+            "phase_head": {
+                "enabled": False,
+                "lambda": 0.05,
+                "enc_feats_hint": 512
+            },
             "batch_size": 1,
-            "lr": 1e-4,
+            "epochs": 1,
+            "lr": 0.0001,
             "num_workers": 0,
-            "use_maskcrop": False,  # tmp_repo seeds frames_raw/masks_multiclass
-            "use_binary_masks": False,  # keep whatever mask values fixture seeded
-            "ckpt_every": 1,
-            "device": "cpu",
-            "save_dir": f"{work_root}/{run_id}/training/test_train",
-            # If your code supports this key for toggling multi-task head:
-            "phase_head": {"enabled": False, "n_phases": 4, "lambda": 0.3},
-            # If your code uses class weights:
             "class_weights": None,
-        }
-
+            "save_dir": f"{work_root}/{run_id}/training/test_train",
+            "ckpt_every": 1,
+            "debug_shapes": False,
+            "device": "cpu",
+        },
+        "metrics": {
+            "boundary_tol_px": 3,
+            "thresholds": [
+                0.4,
+                0.5,
+                0.5
+            ],
+            "fp_min_pixels": 50
+        },
     }
     with open(work_root.parent / "config.yaml", "w") as f:
         yaml.safe_dump(cfg, f, sort_keys=False)

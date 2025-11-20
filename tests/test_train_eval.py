@@ -68,6 +68,12 @@ class TestTrainEval:
         with open(metrics, "r") as f:
             mj = json.load(f)
         assert isinstance(mj, dict) and len(mj) > 0
-        # Best-effort sanity on keys
-        plausible = {"mean_dice", "dice", "miou", "loss", "summary", "per_class"}
-        assert plausible.intersection(mj.keys()), f"Unexpected metrics keys: {mj.keys()}"
+        # replace the current "plausible" check with this
+
+        plausible_legacy = {"mean_dice", "dice", "miou", "loss", "summary", "per_class"}
+        plausible_new = {"all_frames", "present_only", "fp_rate_absent"}
+
+        has_legacy = bool(plausible_legacy.intersection(mj.keys()))
+        has_new = plausible_new.issubset(mj.keys())
+
+        assert has_legacy or has_new, f"Unexpected metrics keys: {mj.keys()}"
