@@ -15,6 +15,87 @@ from models.models import _build_model_from_cfg, MultiTaskSegWithPhase
 from torch.utils.data import WeightedRandomSampler
 from .pred_qual_dump import _qual_dump
 
+
+# ==== Present-only & FP-rate helpers ====
+def _compute_present_only_and_fp_metrics(
+    probs: torch.Tensor,   # (N,C,H,W) sigmoid already
+    targets: torch.Tensor, # (N,C,H,W) 0/1 float
+    class_names,
+    fp_min_pixels: int = 50,
+    thr: float = 0.5,
+):
+    """
+    Returns:
+      present_dice: np.ndarray shape (C,), NaN if no-present frames for that class
+      fp_rate:      np.ndarray shape (C,), fraction of GT-absent frames with > fp_min_pixels predicted
+      present_mean: float, mean of present-only dice over classes (ignores NaNs)
+    """
+    with torch.no_grad():
+        N, C, H, W = probs.shape
+        pr_bin = (probs > thr).float()
+        present_dice = []
+        fp_rate = []
+        for c in range(C):
+            gt_c = targets[:, c] > 0.5
+            pr_c = pr_bin[:, c] > 0.5
+
+            present_mask = gt_c.any(dim=(1, 2))  # which images actually contain class c
+            neg_mask = ~present_mask
+            # present-only soft dice
+            if present_mask.any():
+                p = probs[present_mask, c]
+                g = targets[present_mask, c]
+                num = 2.0 * (p * g).sum()
+                den = (p * p).sum() + (g * g).sum() + 1e-6
+                present_dice.append(float((num / den).cpu()))
+            else:
+                present_dice.append(float("nan"))
+
+            # negative-frame FP rate
+            if neg_mask.any():
+                # for each neg frame, count positive pixels
+                pos_pix = pr_c[neg_mask].sum(dim=(1, 2))  # per-image
+                fp = (pos_pix > fp_min_pixels).float().mean().item()
+                fp_rate.append(fp)
+            else:
+                fp_rate.append(float("nan"))
+
+        present_dice = np.array(present_dice, dtype=np.float32)
+        fp_rate = np.array(fp_rate, dtype=np.float32)
+        if np.all(np.isnan(present_dice)):
+            present_mean = float("nan")
+        else:
+            present_mean = float(np.nanmean(present_dice))
+        return present_dice, fp_rate, present_mean
+
+
+def _ensure_extras_csv(extras_csv_path: str, class_names, tol_px: int):
+    os.makedirs(os.path.dirname(extras_csv_path), exist_ok=True)
+    if not os.path.isfile(extras_csv_path):
+        cols = (
+            ["epoch", "lr"]
+            + ["present_dice_mean"]
+            + [f"present_dice_{n}" for n in class_names]
+            + [f"fp_rate_{n}" for n in class_names]
+            + [f"ERM_BF1@{tol_px}px"]
+        )
+        with open(extras_csv_path, "w") as f:
+            f.write(",".join(cols) + "\n")
+
+
+def _append_extras_csv(extras_csv_path: str, ep: int, lr: float,
+                       present_mean: float, present_dice: np.ndarray,
+                       fp_rate: np.ndarray, erm_bf1: float | None, class_names):
+    vals = (
+        [str(ep), f"{lr:.6f}"]
+        + [("" if np.isnan(present_mean) else f"{present_mean:.5f}")]
+        + [("" if np.isnan(v) else f"{v:.5f}") for v in present_dice]
+        + [("" if np.isnan(v) else f"{v:.5f}") for v in fp_rate]
+        + ([f"{erm_bf1:.5f}"] if (erm_bf1 is not None) else [""])
+    )
+    with open(extras_csv_path, "a") as f:
+        f.write(",".join(vals) + "\n")
+
 def _case_from_path(p: str) -> str:
     parts = p.replace("\\", "/").split("/")
     for s in parts:
@@ -263,17 +344,11 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
     tr_txt = os.path.join(splits_dir, "train.txt")
     va_txt = os.path.join(splits_dir, "val.txt")
 
-
-
-
     aug_tr = build_augmentor_from_cfg(cfg, for_val=False, target_sz=cfg["resize"]['target_size'])
     aug_va = build_augmentor_from_cfg(cfg, for_val=True, target_sz=cfg["resize"]['target_size'])
 
     ds_tr = SegPairDataset(cfg, split_txt=tr_txt if os.path.isfile(tr_txt) else None,
                            cases_sel=cases_sel, transform=aug_tr, for_val=False)
-
-
-
 
     sampler = None
     if t.get("oversample_membrane", False):
@@ -350,6 +425,8 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
     monitor_class = t.get("monitor_class", "ERM")
     # mon_idx = class_names.index(monitor_class) if monitor_class in class_names else None
     mon_idx = None if monitor_class in (None, "mean", "avg") else (class_names.index(monitor_class) if monitor_class in class_names else None)
+    # Track GT-present counts on the val split to ensure gating is stable
+    val_present_counts_ref = None  # will hold the first-epoch counts to compare against
 
     step = 0
     for ep in range(1, epochs + 1):
@@ -458,48 +535,95 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
 
         # ---- val ----
         model.eval()
-        dices = []
+        dices_batches = []     # classic (all-frames) per-batch dice_per_channel
+        probs_list = []        # to build present-only & FP metrics
+        gts_list = []
         bf_list = []
-        sum_pos = torch.zeros((out_ch,), dtype=torch.float32)  # CPU accumulator
-        total_px = 0
-        with torch.no_grad():
 
+        tol = int(cfg.get("metrics", {}).get("boundary_tol_px", 2))
+        fp_min_pixels = int(cfg.get("metrics", {}).get("fp_min_pixels", 50))
+        erm_idx = 0 if use_binary else class_names.index("ERM")
+
+        with torch.no_grad():
             for batch in dl_va:
                 imgs = batch["image"].to(device)
                 gts  = batch["mask"].to(device)
-                total_px += gts.shape[0] * gts.shape[2] * gts.shape[3]
-                sum_pos = _accum_pos_counts(sum_pos, gts)
-                out  = model(imgs)
+
+                out = model(imgs)
                 seg_logits = out[0] if isinstance(out, tuple) else out
                 seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once_flag=[])
-                dices.append(dice_per_channel(seg_logits, gts))
 
+                # classic dice over this batch (all frames)
+                dices_batches.append(dice_per_channel(seg_logits, gts))
 
-                erm_idx = 0 if use_binary else class_names.index("ERM")
+                # stash for present-only & fp metrics
+                probs_list.append(torch.sigmoid(seg_logits).cpu())
+                gts_list.append(gts.cpu())
 
-                pr = (torch.sigmoid(seg_logits) > 0.5).float()
-                gt = (gts > 0.5).float()
-                for i in range(pr.shape[0]):
-                    bf = _bfscore(pr[i, erm_idx].detach().cpu().numpy(),
-                                  gt[i, erm_idx].detach().cpu().numpy(), tol)
-                    if bf is not None:
-                        bf_list.append(bf)
-
-
-            if dices:
-                dices = np.stack(dices, axis=0).mean(0)  # per-channel
+            # classic all-frames dice (as before)
+            if dices_batches:
+                dices = np.stack(dices_batches, axis=0).mean(0)
                 dice_mean = float(dices.mean())
             else:
                 dices = np.zeros((out_ch,), dtype=np.float32)
                 dice_mean = 0.0
 
-            # _print_pixel_ratios(sum_pos, total_px, class_names, phase="val")
+            # present-only Dice & negative-frame FP rate
+            if probs_list:
+                probs_all = torch.cat(probs_list, dim=0)   # (N,C,H,W)
+                gts_all   = torch.cat(gts_list,   dim=0)   # (N,C,H,W)
 
-            # erm_boundary_f1
-            # Boundary F1 (BF1) for ERM segmentation measures how well the predicted membrane contour matches the ground-truth contour, treating boundary pixels as positives.
-            # It computes precision/recall on boundary pixels within a small tolerance (e.g., 1–2 px) and reports their F1,
-            #   emphasizing edge localization rather than region overlap
-            erm_bf = float(np.mean(bf_list)) if bf_list else None
+
+                #
+                # ---- present-only GT gating: count GT-present frames per class (val) ----
+                # Builds present mask strictly from GT (no predictions involved).
+                present_mask_gt = (gts_all > 0.5).sum(dim=(2, 3)) > 0  # (N,C)
+                n_present_per_class = present_mask_gt.sum(dim=0).tolist()
+
+                # Log once per epoch
+                counts_str = " ".join(f"{n}:{int(c)}" for n, c in zip(class_names, n_present_per_class))
+                print(f"        [val GT-present counts] {counts_str}")
+
+                # Sanity: the val present counts should not jump around between epochs.
+                if val_present_counts_ref is None:
+                    val_present_counts_ref = n_present_per_class
+                else:
+                    if any(int(a) != int(b) for a, b in zip(val_present_counts_ref, n_present_per_class)):
+                        warn_str = " ".join(f"{n}:{int(a)}→{int(b)}"
+                                            for n, (a, b) in
+                                            zip(class_names, zip(val_present_counts_ref, n_present_per_class)))
+                        print(f"[warn] GT-present counts changed vs first epoch (val): {warn_str}")
+
+                #
+
+
+
+
+
+                present_dice, fp_rate, present_mean = _compute_present_only_and_fp_metrics(
+                    probs_all, gts_all, class_names, fp_min_pixels=fp_min_pixels, thr=0.5
+                )
+
+                # ERM Boundary-F1 on GT-present frames only
+                pr_bin = (probs_all[:, erm_idx] > 0.5).float().numpy()
+                gt_bin = (gts_all[:,   erm_idx] > 0.5).float().numpy()
+                bf_vals = []
+                for i in range(pr_bin.shape[0]):
+                    if gt_bin[i].any():  # only present frames
+                        bf = _bfscore(pr_bin[i], gt_bin[i], tol)
+                        if bf is not None:
+                            bf_vals.append(bf)
+                # erm_boundary_f1
+                # Boundary F1 (BF1) for ERM segmentation measures how well the predicted membrane contour matches the ground-truth contour, treating boundary pixels as positives.
+                # It computes precision/recall on boundary pixels within a small tolerance (e.g., 1–2 px) and reports their F1,
+                #   emphasizing edge localization rather than region overlap
+                erm_bf = float(np.mean(bf_vals)) if bf_vals else None
+            else:
+                present_dice = np.full((out_ch,), np.nan, dtype=np.float32)
+                fp_rate = np.full((out_ch,), np.nan, dtype=np.float32)
+                present_mean = float("nan")
+                erm_bf = None
+
 
         # 1) Log TRAIN (loss only; we’re not computing train dice here)
         _log_csv_row(
@@ -528,7 +652,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
 
         # 3) Console print (nice single-line progress)
         if dices is not None and len(dices):
-            pcs = " ".join(f"{n}:{float(d):.3f}" for n, d in zip(class_names, dices))
+            pcs = " ".join(f"{n}(val):{float(d):.3f}" for n, d in zip(class_names, dices))
             print(
                 f"[ep {ep:03d}] train_loss={tloss:.4f} train_dice={train_dice_mean:.4f} val_dice={float(np.mean(dices)):.4f}  {pcs}  lr={opt.param_groups[0]['lr']:.2e}   "
                 f"ERM-BF @ {tol}px={erm_bf:.3f}" if erm_bf is not None else "ERM-BF:NA"
@@ -536,15 +660,45 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
         else:
             print(f"[ep {ep:03d}] train_loss={tloss:.4f}  (no val set)  lr={opt.param_groups[0]['lr']:.2e}")
 
-        phase_acc = phase_correct / max(1, phase_total)
-        maj_baseline = (label_counts_epoch.max().item() /
-                        max(1, label_counts_epoch.sum().item()))
-        print(f"[phase] acc={phase_acc:.3f} (maj baseline≈{maj_baseline:.3f}), total={phase_total}")
+        # Extra console line: present-only & FP rates
+        pcs_present = " ".join(
+            f"{n}:{(np.nan if np.isnan(v) else float(v)):.3f}" for n, v in zip(class_names, present_dice)
+        )
+        fps_line = " ".join(
+            f"{n}:{(np.nan if np.isnan(v) else float(v)):.3f}" for n, v in zip(class_names, fp_rate)
+        )
+        print(f"        [present in frames only val stats to report]: dice_mean={present_mean if not np.isnan(present_mean) else float('nan'):.4f}  [{pcs_present}]  "
+                # TODO : enable later after fixing.
+              # f"FP_rate [{fps_line}]  ERM-BF@{tol}px={(f'{erm_bf:.3f}' if erm_bf is not None else 'NA')}"
+              )
+
+        #  TODO enable this later.
+        # phase_acc = phase_correct / max(1, phase_total)
+        # maj_baseline = (label_counts_epoch.max().item() /
+        #                 max(1, label_counts_epoch.sum().item()))
+        # print(f"[phase] acc={phase_acc:.3f} (maj baseline≈{maj_baseline:.3f}), total={phase_total}")
 
         # save ckpt(s)
         os.makedirs(os.path.join(exp_dir, "ckpts"), exist_ok=True)
         if ep % int(t.get("ckpt_every", 5)) == 0:
             torch.save(model.state_dict(), os.path.join(exp_dir, "ckpts", f"epoch_{ep:04d}.pt"))
+
+        # ... right after exp_dir is created:
+        extras_csv = os.path.join(exp_dir, "logs", "metrics_present_fp.csv")
+        _ensure_extras_csv(extras_csv, class_names, tol)
+
+        # ... at the very end of each epoch (after you compute erm_bf / present_mean):
+        _append_extras_csv(
+            extras_csv_path=extras_csv,
+            ep=ep,
+            lr=opt.param_groups[0]["lr"],
+            present_mean=present_mean,
+            present_dice=present_dice,
+            fp_rate=fp_rate,
+            erm_bf1=erm_bf,
+            class_names=class_names,
+        )
+
 
         # track best
         metric = dice_mean if mon_idx is None else float(dices[mon_idx])
@@ -564,7 +718,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
         sched.step(metric)
 
         if (ep >= min_epochs) and (epochs_no_improve >= patience):
-            print(f"[early-stop] no improvement for {patience} epochs. best={best_metric:.4f}")
+            print(f"[early-stop] no improvement for {patience} epochs (val all frames mean). best={best_metric:.4f}")
             break
 
 
