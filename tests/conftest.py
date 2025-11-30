@@ -89,6 +89,22 @@ def _write_config(work_root: Path, run_id: str, data_root: Path) -> dict:
                 "lambda": 0.05,
                 "enc_feats_hint": 512
             },
+            "augment": {
+                "enable": True,
+                "rotate_deg": 8,
+                "scale_range": [
+                    0.97,
+                    1.03
+                ],
+                "translate_frac": 0.02,
+                "hflip_prob": 0.0,
+                "jitter": [
+                    0.1,
+                    0.1,
+                    0.1,
+                    0.05
+                ]
+            },
             "batch_size": 1,
             "epochs": 1,
             "lr": 0.0001,

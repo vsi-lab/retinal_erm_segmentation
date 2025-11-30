@@ -355,29 +355,50 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 20, chk_pt: str = N
     else:
         print(f"{'background':>18}: nan ± nan  |  nan ± nan")
 
+    # --- Pixel-share summary (means/stds) ---
+    def _ms(arr):
+        arr = list(arr)
+        return (float(np.mean(arr)) if arr else float("nan"),
+                float(np.std(arr)) if arr else float("nan"))
+
+    pixel_share = {
+        "background": {
+            "gt_mean": float(bg_stats["gt"][0]),
+            "gt_std": float(bg_stats["gt"][1]),
+            "pred_mean": float(bg_stats["pred"][0]),
+            "pred_std": float(bg_stats["pred"][1]),
+        }
+    }
+
+    for n in class_names:
+        # handle both dict-by-name and list/array-by-index gracefully
+        if isinstance(gt_frac, dict):
+            gm, gs = _ms(gt_frac.get(n, []))
+            pm, ps = _ms(pred_frac.get(n, []))
+        else:
+            idx = class_names.index(n)
+            gm, gs = _ms(gt_frac[idx])
+            pm, ps = _ms(pred_frac[idx])
+
+        pixel_share[n] = {
+            "gt_mean": gm, "gt_std": gs,
+            "pred_mean": pm, "pred_std": ps,
+        }
+
     # === JSON (keep compatibility keys and add new sections) ===
-    metrics = {
-        "split": split,
-        "thresholds": {n: thr_list[i] for i, n in enumerate(class_names)},
-
-        # compatibility with older tests/tools:
-        "mean_dice": mean_dice_all,
-        "dice": {n: float(dices_all[i]) for i, n in enumerate(class_names)},
-        "miou": mIoU_fg,
-
-        "all_frames": {
+    metrics = {"split": split, "thresholds": {n: thr_list[i] for i, n in enumerate(class_names)},
+               "mean_dice": mean_dice_all, "dice": {n: float(dices_all[i]) for i, n in enumerate(class_names)},
+               "miou": mIoU_fg, "all_frames": {
             "mean_dice": mean_dice_all,
             "per_class_dice": {n: float(dices_all[i]) for i, n in enumerate(class_names)},
             "boundary_tol_px": tol_px,
-        },
-        "present_only": {
+        }, "present_only": {
             "mean_dice": (None if (present_mean != present_mean) else float(present_mean)),
             "per_class_dice": {
                 n: (None if (np.isnan(float(present_dice[i]))) else float(present_dice[i]))
                 for i, n in enumerate(class_names)
             },
-        },
-        "bf1": {
+        }, "bf1": {
             "all_frames": {
                 n: (None if (np.isnan(float(bf1_all.get(i, float("nan"))))) else float(bf1_all[i]))
                 for i, n in enumerate(class_names)
@@ -386,33 +407,19 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 20, chk_pt: str = N
                 n: (None if (np.isnan(float(bf1_present.get(i, float("nan"))))) else float(bf1_present[i]))
                 for i, n in enumerate(class_names)
             },
-        }
-        # ,
-        # "fp_rate_absent": {
-        #     n: (None if (np.isnan(float(fp_rate[i]))) else float(fp_rate[i]))
-        #     for i, n in enumerate(class_names)
-        # }
-        ,
-        "mmseg": {
+        }, "mmseg": {
             "per_class": {
                 n: {
-                    "dice": (None if np.isnan(float(dice_per_class_mm.get(i, float("nan")))) else float(dice_per_class_mm[i])),
-                    "iou":  (None if np.isnan(float(iou_per_class_mm.get(i, float("nan"))))  else float(iou_per_class_mm[i]))
+                    "dice": (None if np.isnan(float(dice_per_class_mm.get(i, float("nan")))) else float(
+                        dice_per_class_mm[i])),
+                    "iou": (
+                        None if np.isnan(float(iou_per_class_mm.get(i, float("nan")))) else float(iou_per_class_mm[i]))
                 }
                 for i, n in enumerate(class_names)
             },
             "mDice_fg": mDice_fg,
             "mIoU_fg": mIoU_fg
-        },
-        "pixel_share": {
-            "background": {"gt_mean": bg_stats["gt"][0], "gt_std": bg_stats["gt"][1],
-                           "pred_mean": bg_stats["pred"][0], "pred_std": bg_stats["pred"][1]},
-            **{
-                n: {"gt_mean": gt_frac[i][0], "gt_std": gt_frac[i][1],
-                    "pred_mean": pred_frac[i][0], "pred_std": pred_frac[i][1]}
-                for i, n in enumerate(class_names)
-            }
-        },
+        }, "pixel_share": pixel_share
     }
 
     with open(os.path.join(base_out_dir, "metrics.json"), "w") as f:
