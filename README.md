@@ -505,7 +505,7 @@ python pipeline.py --config config.yaml --cmd train
 
 ```
 # 3) evaluate on test split
-python pipeline.py --config config.yaml --cmd eval
+python pipeline.py --config config.yaml --cmd eval --ckpt work_dir/run1_2025-09-25/training/deeplabv3p/ckpts/best.pt
 ```
 ---
 

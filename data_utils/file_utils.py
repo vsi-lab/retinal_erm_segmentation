@@ -35,3 +35,13 @@ def prepare_output_dir(output_dir: str, allow_overwrite: bool = False,
                 )
     else:
         os.makedirs(output_dir, exist_ok=True)
+
+
+def clean_or_make(out_dir):
+    os.makedirs(out_dir, exist_ok=True)
+    if os.path.isdir(out_dir):
+        print(f"Removing existing files in {out_dir}")
+        shutil.rmtree(out_dir)
+        os.makedirs(out_dir, exist_ok=True)
+    else:
+        os.makedirs(out_dir, exist_ok=True)

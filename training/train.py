@@ -9,7 +9,9 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
+from tqdm import tqdm
 
+from data_utils.file_utils import clean_or_make
 from .dataset import SegPairDataset, build_augmentor_from_cfg, build_sample_weights_from_tags
 from models.models import _build_model_from_cfg, MultiTaskSegWithPhase
 from torch.utils.data import WeightedRandomSampler
@@ -437,7 +439,10 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
 
     # Logs/dirs
     out_dir = t.get("out_dir", t.get("save_dir", "{work_root}/{run_id}/training")).format(**cfg)
-    exp_dir = os.path.join(out_dir, time.strftime("%Y%m%d_%H%M%S"))
+    # exp_dir = os.path.join(out_dir, time.strftime("%Y%m%d_%H%M%S") + "_" + t.get("model"))
+    exp_dir = os.path.join(out_dir, t.get("model"))
+    clean_or_make(exp_dir)
+
     os.makedirs(exp_dir, exist_ok=True)
 
     tol = int(cfg.get("metrics", {}).get("boundary_tol_px", 2))
@@ -460,13 +465,14 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
 
     epochs = int(t.get("epochs", 80))
     monitor_class = t.get("monitor_class", "ERM")
+    print("Val monitor_class is {}".format(monitor_class))
     # mon_idx = class_names.index(monitor_class) if monitor_class in class_names else None
     mon_idx = None if monitor_class in (None, "mean", "avg") else (class_names.index(monitor_class) if monitor_class in class_names else None)
     # Track GT-present counts on the val split to ensure gating is stable
     val_present_counts_ref = None  # will hold the first-epoch counts to compare against
 
     step = 0
-    for ep in range(1, epochs + 1):
+    for ep in tqdm(range(1, epochs + 1), ncols=70):
         ep_t0 = time.time()
         train_dice_batches = []
         # ---- train ----
@@ -543,7 +549,10 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                     scaler.step(opt)
                     scaler.update()
                 else:
-                    seg_logits = model(imgs)
+                    try:
+                        seg_logits = model(imgs)
+                    except:
+                        print("[debug1] seg_logits", seg_logits)
                     seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once)
                     with torch.no_grad():
                         train_dice_batches.append(dice_per_channel(seg_logits, gts))
@@ -707,7 +716,7 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
               # f"FP_rate [{fps_line}]  ERM-BF@{tol}px={(f'{erm_bf:.3f}' if erm_bf is not None else 'NA')}"
               )
 
-        #  TODO enable this later.
+        #  TODO PHASE STATS
         # phase_acc = phase_correct / max(1, phase_total)
         # maj_baseline = (label_counts_epoch.max().item() /
         #                 max(1, label_counts_epoch.sum().item()))

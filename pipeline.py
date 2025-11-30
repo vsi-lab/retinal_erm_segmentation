@@ -276,9 +276,9 @@ def run_train(cfg, cases_sel):
     if not cfg.get("dry_run", False):
         step_train(cfg, cases_sel)
 
-def run_eval(cfg, cases_sel, split="test"):
+def run_eval(cfg, cases_sel, split="test", chk_pt=None):
     print(">> [eval]")
-    return step_eval(cfg, split=split)
+    return step_eval(cfg, split=split, chk_pt=chk_pt)
 
 def main():
     ap = argparse.ArgumentParser(description="Retinal segmentation preprocessing pipeline")
@@ -289,6 +289,7 @@ def main():
     ap.add_argument("--work_root", default=None)
     ap.add_argument("--data_root", default=None)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--ckpt", default=None)
     ap.add_argument("--dry_run", action="store_true")
     args = ap.parse_args()
 
@@ -331,7 +332,7 @@ def main():
     if args.cmd == "train":
         run_train(cfg, cases_sel)
     if args.cmd == "eval":
-        run_eval(cfg, cases_sel, split="test")
+        run_eval(cfg, cases_sel, split="test", chk_pt=args.ckpt)
 
 if __name__ == "__main__":
     main()

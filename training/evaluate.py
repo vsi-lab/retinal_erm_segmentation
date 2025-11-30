@@ -8,6 +8,7 @@ from typing import Dict
 
 from torch.utils.data import DataLoader
 
+from data_utils.file_utils import clean_or_make
 from .dataset import SegPairDataset, build_augmentor_from_cfg
 from models.models import _build_model_from_cfg
 from .train import dice_per_channel
@@ -83,7 +84,7 @@ def _fallback_dump(out_dir, idx, logits, gts, imgs, class_names, cfg=None):
     cv2.imwrite(os.path.join(out_dir, f"sample_{idx:04d}.png"), panel)
 
 
-def run(cfg: Dict, split: str = "test", save_previews: int = 6) -> Dict[str, float]:
+def run(cfg: Dict, split: str = "test", save_previews: int = 20, chk_pt: str = None) -> Dict[str, float]:
     """
     Evaluate on a split. Returns dict of per-class Dice (all-frames).
     Also prints/saves:
@@ -151,13 +152,18 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 6) -> Dict[str, flo
 
     device = _device()
     model = _build_model_from_cfg(cfg, out_ch).to(device)
-    ckpt = _find_best_ckpt(cfg)
+
+    if not chk_pt:
+        ckpt = _find_best_ckpt(cfg)
+    else:
+        ckpt = chk_pt
     print(f"Using checkpoint: {ckpt}")
     model.load_state_dict(torch.load(ckpt, map_location="cpu"))
     model.eval()
 
-    base_out_dir = os.path.join(run_root, "eval", time.strftime("%Y%m%d_%H%M%S"))
-    os.makedirs(base_out_dir, exist_ok=True)
+    # base_out_dir = os.path.join(run_root, "eval", time.strftime("%Y%m%d_%H%M%S"))
+    base_out_dir = os.path.join(run_root, "eval", t.get("model"))
+    clean_or_make(base_out_dir)
     previews_dir = os.path.join(base_out_dir, "qual")
     os.makedirs(previews_dir, exist_ok=True)
 
