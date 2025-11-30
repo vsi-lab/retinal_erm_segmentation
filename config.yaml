@@ -183,9 +183,11 @@ train:
 
   batch_size: 8
 #  epochs: 80
-  epochs: 50
+  epochs: 10
   early_stop_patience: 15
   early_stop_min_epochs: 15
+  early_stop_enabled: false
+  save_top_k: 5
 
   lambda_tversky: 0.0  # 0 disabled, else 0.1 - 0.25
   oversample_membrane: true
@@ -199,7 +201,7 @@ train:
   #  Per-channel multiplier on the positive term of Binary CrossEnr.
   #	 With [3.0, 1.0, 1.0]  telling the loss: “penalize ERM false-negatives ~3× more than the others.”
   class_weights: [3.0, 1.0, 1.0]   # per positive channel (ERM, Forceps, Light tool); ignored if binary
-  monitor_class: "mean"          # which class to monitor primarily for “best.pt”, ERM or mean (Dice)
+  monitor: "present_only_mean"        # or "class:ERM" or "all_mean"
 
   # === augmentations (kept in parity with preview) ===
   augment:
@@ -217,8 +219,7 @@ train:
 
   # === device ===
   device: "mps"                # auto | cpu | cuda | mps
-
-
+  eval_topk: false
 
 metrics:
   boundary_tol_px: 3        # Max pixel offset allowed between predicted and GT edges when computing Boundary-F1.

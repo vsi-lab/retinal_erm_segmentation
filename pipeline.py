@@ -17,6 +17,7 @@ from training.preview_training_augs import run as step_preview_augs
 from data_utils.generate_tags_csv import run as step_tags_csv
 from data_utils.compute_stats import run as step_compute_stats
 from training.evaluate import run as step_eval
+from training.evaluate import run_topk as step_eval_topk
 
 
 # Training steps
@@ -277,8 +278,12 @@ def run_train(cfg, cases_sel):
         step_train(cfg, cases_sel)
 
 def run_eval(cfg, cases_sel, split="test", chk_pt=None):
-    print(">> [eval]")
-    return step_eval(cfg, split=split, chk_pt=chk_pt)
+    if cfg.get("train")['eval_topk']:
+        print(">> [eval] topk")
+        return step_eval_topk(cfg, split=split)
+    else:
+        print(">> [eval] best")
+        return step_eval(cfg, split=split, chk_pt=chk_pt)
 
 def main():
     ap = argparse.ArgumentParser(description="Retinal segmentation preprocessing pipeline")

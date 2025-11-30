@@ -507,6 +507,34 @@ python pipeline.py --config config.yaml --cmd train
 # 3) evaluate on test split
 python pipeline.py --config config.yaml --cmd eval --ckpt work_dir/run1_2025-09-25/training/deeplabv3p/ckpts/best.pt
 ```
+
+Evaluate stats notes.
+```
+•	test_dice (all-frames)
+        Soft Dice averaged over all images, per class (includes images where the class is absent). Useful for sanity, but can underestimate rare classes like ERM.
+•	test_dice (present-only)
+        Soft Dice computed only on images where the class is present in GT. This is the main quality number for each class (e.g., ERM Dice (present-only)).
+•	Boundary-F1 @kpx (all | present-only)
+        F1 on mask boundaries within a tolerance of k pixels (e.g., 3 px).
+        All-frames treats empty-empty as 1.0; present-only ignores images without the class (preferred for ERM).
+•	FP-rate (absent ≥ N px)
+        On GT-absent images for a class, fraction where prediction produced ≥ N pixels. Lower is better (specificity proxy).
+•	mmseg-style per-class Dice / IoU
+        Dataset-level metrics from hard masks (argmax/thresholded): sums TP/FP/FN over the whole set, then computes Dice/IoU.
+        mDice / mIoU (fg mean) = mean over foreground classes; good for cross-paper comparability.
+•	Thresholds
+        Per-class binarization thresholds used during evaluation (report them for reproducibility).
+•	Boundary tolerance (px)
+        Pixel tolerance used in Boundary-F1 (e.g., 3 px); report alongside BF1.
+•	(If enabled) Mean pixel share (GT | Pred)
+        Average class prevalence in GT and predictions; helpful to spot bias/over-prediction.
+
+
+
+
+```
+
+
 ---
 
 ###  Training Outputs
