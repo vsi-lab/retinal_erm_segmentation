@@ -319,8 +319,8 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 20, chk_pt: str = N
     pcs_present = "  ".join(f"{n}:{_fmt_present(present_dice[i])}" for i, n in enumerate(class_names))
     print(f"[eval] {split}_dice(present-only)={('nan' if present_mean!=present_mean else f'{present_mean:.4f}')}  {pcs_present}")
 
-    fps_line = "  ".join(f"{n}:{_fmt_present(fp_rate[i])}" for i, n in enumerate(class_names))
-    print(f"[eval] {split}_fp_rate(absent>={fp_min_pixels}px)  {fps_line}")
+    # fps_line = "  ".join(f"{n}:{_fmt_present(fp_rate[i])}" for i, n in enumerate(class_names))
+    # print(f"[eval] {split}_fp_rate(absent>={fp_min_pixels}px)  {fps_line}")
 
     print("\n-- Boundary-F1 (all-frames | present-only) --")
     for i, n in enumerate(class_names):
@@ -386,11 +386,13 @@ def run(cfg: Dict, split: str = "test", save_previews: int = 20, chk_pt: str = N
                 n: (None if (np.isnan(float(bf1_present.get(i, float("nan"))))) else float(bf1_present[i]))
                 for i, n in enumerate(class_names)
             },
-        },
-        "fp_rate_absent": {
-            n: (None if (np.isnan(float(fp_rate[i]))) else float(fp_rate[i]))
-            for i, n in enumerate(class_names)
-        },
+        }
+        # ,
+        # "fp_rate_absent": {
+        #     n: (None if (np.isnan(float(fp_rate[i]))) else float(fp_rate[i]))
+        #     for i, n in enumerate(class_names)
+        # }
+        ,
         "mmseg": {
             "per_class": {
                 n: {

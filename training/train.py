@@ -1,5 +1,6 @@
 import csv
 import json
+import math
 import os
 import time
 import re
@@ -17,6 +18,62 @@ from .dataset import SegPairDataset, build_augmentor_from_cfg, build_sample_weig
 from models.models import _build_model_from_cfg, MultiTaskSegWithPhase
 from .pred_qual_dump import _qual_dump
 
+# --- Boundary-aware (Surface) loss helpers -----------------------------------
+# import numpy as np
+# import cv2
+#
+# def _boundary_weight_maps_from_gt(gt_nchw: torch.Tensor, sigma_px: float,
+#                                   apply_vec: torch.Tensor | None = None) -> torch.Tensor:
+#     """
+#     Build per-pixel weights w = exp(-d/σ), where d is distance (in pixels) to the nearest
+#     GT boundary. High weight near boundaries, decays smoothly away from them.
+#     with σ≈3px. Increase σ (e.g., 4–6) for broader emphasis; decrease for sharper focus.
+#
+#     - gt_nchw: (N,C,H,W) in {0,1} on *any* device
+#     - sigma_px: float, distance scale in pixels
+#     - apply_vec: (C,) mask of {0,1} to select channels (optional)
+#     Returns: (N,C,H,W) float on gt_nchw.device
+#     """
+#     gt_np = (gt_nchw.detach().cpu().numpy() > 0.5).astype(np.uint8)  # N,C,H,W
+#     N, C, H, W = gt_np.shape
+#     w = np.zeros((N, C, H, W), dtype=np.float32)
+#
+#     k = np.ones((3, 3), np.uint8)
+#     sig = max(1e-6, float(sigma_px))
+#
+#     for n in range(N):
+#         for c in range(C):
+#             if apply_vec is not None and apply_vec[c] == 0:
+#                 # leave weights=0 for channels we don't supervise with surface term
+#                 continue
+#
+#             m = gt_np[n, c]  # (H,W) in {0,1}
+#             if m.sum() == 0:
+#                 # No object -> no boundary supervision on this channel
+#                 continue
+#
+#             # Binary thin boundary via morphological gradient
+#             boundary = cv2.morphologyEx(m * 255, cv2.MORPH_GRADIENT, k) > 0
+#             if boundary.sum() == 0:
+#                 # Extremely tiny object degeneracy: fallback to no weights
+#                 continue
+#
+#             inv_boundary = (~boundary).astype(np.uint8)
+#             # Distance (L2) to nearest boundary pixel; 0 exactly on boundary
+#             dist = cv2.distanceTransform(inv_boundary, cv2.DIST_L2, 3).astype(np.float32)
+#
+#             # Exponential falloff: high weight near edges, decays with distance
+#             w[n, c] = np.exp(-dist / sig)
+#
+#     w_t = torch.from_numpy(w).to(gt_nchw.device, dtype=torch.float32)
+#     return w_t
+#
+#
+# def _lambda_ramp(ep: int, start: int, end: int, lam_max: float):
+#         if ep <= start: return 0.0
+#         if ep >= start: return lam_max
+#         t = (ep - start) / max(1, end - start)
+#         return lam_max * (1 - math.cos(math.pi * t)) / 2.0
 
 def _fmt_hms(secs: float) -> str:
     m, s = divmod(int(secs), 60)
@@ -371,6 +428,29 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
     class_names = [t.get("binary_class_name", "ERM")] if use_binary else t.get("class_names")
     out_ch = 1 if use_binary else len(class_names)
 
+    # ---- Boundary-aware Surface loss config ----
+    # bl_cfg = cfg.get("boundary_loss", {}) or {}
+    # bl_enabled = bool(bl_cfg.get("enabled", False))
+    # bl_lambda_max = float(bl_cfg.get("lambda_max", 0.7))
+    # bl_sigma = float(bl_cfg.get("sigma_px", 3.0))
+    # bl_warm_s = int(bl_cfg.get("warmup_start_epoch", 3))
+    # bl_warm_e = int(bl_cfg.get("warmup_end_epoch", 5))
+    # apply_to = bl_cfg.get("apply_to", ["ERM"])
+    #
+    # # Build channel-apply mask (C,)
+    # if isinstance(apply_to, (list, tuple)):
+    #     if "all" in apply_to:
+    #         bl_apply_vec = torch.ones(len(class_names), dtype=torch.uint8)
+    #     else:
+    #         bl_apply_vec = torch.tensor([1 if n in apply_to else 0 for n in class_names], dtype=torch.uint8)
+    # else:
+    #     # string single key
+    #     if apply_to == "all":
+    #         bl_apply_vec = torch.ones(len(class_names), dtype=torch.uint8)
+    #     else:
+    #         bl_apply_vec = torch.tensor([1 if n == apply_to else 0 for n in class_names], dtype=torch.uint8)
+
+
     # Data
     run_root = os.path.join(cfg["work_root"], cfg["run_id"])
     splits_dir = os.path.join(run_root, "splits")
@@ -435,8 +515,8 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
     out_dir = t.get("out_dir", t.get("save_dir", "{work_root}/{run_id}/training")).format(**cfg)
     exp_dir = os.path.join(out_dir, t.get("model"))
     clean_or_make(exp_dir)
-
-    os.makedirs(exp_dir, exist_ok=True)
+    qual_val_root = os.path.join(exp_dir, "qual", "val")
+    os.makedirs(qual_val_root, exist_ok=True)
 
     tol = int(cfg.get("metrics", {}).get("boundary_tol_px", 2))
     with open(os.path.join(exp_dir, "config_snapshot.json"), "w") as f:
@@ -505,6 +585,22 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                             train_dice_batches.append(dice_per_channel(seg_logits, gts))
                         loss_seg = dice_loss(seg_logits, gts) + bce(seg_logits, gts)
                         loss_seg = loss_seg + lambda_tversky * tversky(seg_logits, gts)
+
+                        # --- Boundary-aware Surface loss (weighted |p-g| near GT edges) ---
+                        # if bl_enabled:
+                        #     with torch.no_grad():
+                        #         w_maps = _boundary_weight_maps_from_gt(
+                        #             gts, sigma_px=bl_sigma, apply_vec=bl_apply_vec
+                        #         )  # (N,C,H,W) on same device
+                        #
+                        #     probs = torch.sigmoid(seg_logits)
+                        #     surf_term = torch.mean(torch.abs(probs - gts) * w_maps)
+                        #
+                        #     # Epoch-ramped multiplier
+                        #     lam_surf = _lambda_ramp(ep, start=bl_warm_s, end=bl_warm_e, lam_max=bl_lambda_max)
+                        #     loss_seg = loss_seg + float(lam_surf) * surf_term
+                        #
+
                         lam = float(t.get("phase_head", {}).get("lambda", 0.3))
                         loss = loss_seg
                         if lam > 0 and ("phase" in batch):
@@ -525,6 +621,21 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                         train_dice_batches.append(dice_per_channel(seg_logits, gts))
                     loss_seg = dice_loss(seg_logits, gts) + bce(seg_logits, gts)
                     loss_seg = loss_seg + lambda_tversky * tversky(seg_logits, gts)
+
+                    # --- Boundary-aware Surface loss (weighted |p-g| near GT edges) ---
+                    # if bl_enabled:
+                    #     with torch.no_grad():
+                    #         w_maps = _boundary_weight_maps_from_gt(
+                    #             gts, sigma_px=bl_sigma, apply_vec=bl_apply_vec
+                    #         )  # (N,C,H,W) on same device
+                    #
+                    #     probs = torch.sigmoid(seg_logits)
+                    #     surf_term = torch.mean(torch.abs(probs - gts) * w_maps)
+                    #
+                    #     # Epoch-ramped multiplier
+                    #     lam_surf = _lambda_ramp(ep, start=bl_warm_s, end=bl_warm_e, lam_max=bl_lambda_max)
+                    #     loss_seg = loss_seg + float(lam_surf) * surf_term
+
                     lam = float(t.get("phase_head", {}).get("lambda", 0.3))
                     loss = loss_seg
                     if lam > 0 and ("phase" in batch):
@@ -541,7 +652,24 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                         seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once)
                         with torch.no_grad():
                             train_dice_batches.append(dice_per_channel(seg_logits, gts))
-                        loss = dice_loss(seg_logits, gts) + _bce_logits(seg_logits, gts, bce_pos_w)
+                        loss_seg = dice_loss(seg_logits, gts) + bce(seg_logits, gts)
+                        loss_seg = loss_seg + lambda_tversky * tversky(seg_logits, gts)
+
+                        # --- Boundary-aware Surface loss (weighted |p-g| near GT edges) ---
+                        # if bl_enabled:
+                        #     with torch.no_grad():
+                        #         w_maps = _boundary_weight_maps_from_gt(
+                        #             gts, sigma_px=bl_sigma, apply_vec=bl_apply_vec
+                        #         )  # (N,C,H,W) on same device
+                        #
+                        #     probs = torch.sigmoid(seg_logits)
+                        #     surf_term = torch.mean(torch.abs(probs - gts) * w_maps)
+                        #
+                        #     # Epoch-ramped multiplier
+                        #     lam_surf = _lambda_ramp(ep, start=bl_warm_s, end=bl_warm_e, lam_max=bl_lambda_max)
+                        #     loss_seg = loss_seg + float(lam_surf) * surf_term
+
+                        loss = loss_seg
                     scaler.scale(loss).backward()
                     scaler.step(opt)
                     scaler.update()
@@ -550,7 +678,23 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                     seg_logits, gts = _align_logits_targets(seg_logits, gts, out_ch, debug_once)
                     with torch.no_grad():
                         train_dice_batches.append(dice_per_channel(seg_logits, gts))
-                    loss = dice_loss(seg_logits, gts) + _bce_logits(seg_logits, gts, bce_pos_w)
+                    loss_seg = dice_loss(seg_logits, gts) + bce(seg_logits, gts)
+                    loss_seg = loss_seg + lambda_tversky * tversky(seg_logits, gts)
+                    # --- Boundary-aware Surface loss (weighted |p-g| near GT edges) ---
+                    # if bl_enabled:
+                    #     with torch.no_grad():
+                    #         w_maps = _boundary_weight_maps_from_gt(
+                    #             gts, sigma_px=bl_sigma, apply_vec=bl_apply_vec
+                    #         )  # (N,C,H,W) on same device
+                    #
+                    #     probs = torch.sigmoid(seg_logits)
+                    #     surf_term = torch.mean(torch.abs(probs - gts) * w_maps)
+                    #
+                    #     # Epoch-ramped multiplier
+                    #     lam_surf = _lambda_ramp(ep, start=bl_warm_s, end=bl_warm_e, lam_max=bl_lambda_max)
+                    #     loss_seg = loss_seg + float(lam_surf) * surf_term
+
+                    loss = loss_seg
                     loss.backward()
                     opt.step()
 
@@ -584,7 +728,10 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
         tol = int(cfg.get("metrics", {}).get("boundary_tol_px", 2))
         fp_min_pixels = int(cfg.get("metrics", {}).get("fp_min_pixels", 50))
         erm_idx = 0 if use_binary else class_names.index("ERM")
-
+        val_preview_max = int(t.get("qual_val_per_epoch", 2))  # configurable; defaults to 2
+        val_dump_dir = os.path.join(qual_val_root, f"ep_{ep:03d}")
+        os.makedirs(val_dump_dir, exist_ok=True)
+        s_idx = 0
         with torch.no_grad():
             for batch in dl_va:
                 imgs = batch["image"].to(device)
@@ -600,6 +747,12 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
                 # stash for present-only & fp metrics
                 probs_list.append(torch.sigmoid(seg_logits).cpu())
                 gts_list.append(gts.cpu())
+
+                if s_idx < val_preview_max:
+                    if _qual_dump is not None:
+                        _qual_dump(val_dump_dir, s_idx, seg_logits, gts, imgs, class_names, cfg,
+                                   img_paths=batch.get("image_path"))
+                    s_idx += 1
 
             # classic all-frames dice (as before)
             if dices_batches:
@@ -682,12 +835,15 @@ def run(cfg: Dict, cases_sel: Optional[List[str]] = None):
         # 3) Console print
         if dices is not None and len(dices):
             pcs = " ".join(f"{n}(val):{float(d):.3f}" for n, d in zip(class_names, dices))
+            # extra_bl = f" λ_surf={_lambda_ramp(ep, bl_warm_s, bl_warm_e, bl_lambda_max):.2f}" if bl_enabled else ""
+
+
+            # extra_bl = f" λ_surf={_lambda_ramp(ep, bl_warm_s, bl_warm_e, bl_lambda_max):.2f}" if bl_enabled else ""
+            extra_bl = ""
             print(
                 f"[ep {ep:03d}] train_loss={tloss:.4f} train_dice={train_dice_mean:.4f} "
                 f"val_dice={float(np.mean(dices)):.4f}  {pcs}  lr={opt.param_groups[0]['lr']:.2e}   "
-                f"ERM-BF @ {tol}px={erm_bf:.3f}" if erm_bf is not None else
-                f"[ep {ep:03d}] train_loss={tloss:.4f} train_dice={train_dice_mean:.4f} "
-                f"val_dice={float(np.mean(dices)):.4f}  {pcs}  lr={opt.param_groups[0]['lr']:.2e}   ERM-BF:NA"
+                f"{('ERM-BF @ ' + str(tol) + 'px=' + (f'{erm_bf:.3f}' if erm_bf is not None else 'NA'))}{extra_bl}"
             )
         else:
             print(f"[ep {ep:03d}] train_loss={tloss:.4f}  (no val set)  lr={opt.param_groups[0]['lr']:.2e}")

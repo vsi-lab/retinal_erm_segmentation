@@ -172,7 +172,7 @@ train:
   phase_csv_path: "{work_root}/{run_id}/metadata/all_tags.csv"  # created by tags step
 
   # === model selection ===
-  model: "deeplabv3p"               # one of: unetpp | deeplabv3p | segformer_b0 | segformer_b2
+  model: "deeplabv3p"               # one of: unetpp | deeplabv3p | [  segformer_b0 | segformer_b2 not fully supported yet  ]
   encoder_name: "resnet101"      # for SMP backbones (unetpp/deeplabv3p); e.g., resnet34 | resnet50 | resnet101
   encoder_weights: "imagenet"   # SMP: "imagenet" or null
   phase_head:
@@ -182,8 +182,7 @@ train:
     #    Loss: L = L_seg + λ·CE_phase, λ≈0.3.
 
   batch_size: 8
-#  epochs: 80
-  epochs: 10
+  epochs: 80
   early_stop_patience: 15
   early_stop_min_epochs: 15
   early_stop_enabled: false
@@ -205,6 +204,7 @@ train:
 
   # === augmentations (kept in parity with preview) ===
   augment:
+    enable: true
     rotate_deg: 8
     scale_range: [0.97, 1.03]
     translate_frac: 0.02
@@ -221,10 +221,22 @@ train:
   device: "mps"                # auto | cpu | cuda | mps
   eval_topk: false
 
+
+#boundary_loss:
+#  enabled: false
+#  lambda_max: 0.2          # final weight for the surface term
+#  sigma_px: 3.0            # boundary emphasis radius (≈3 px)
+#  warmup_start_epoch: 1    # linear ramp start
+#  warmup_end_epoch: 15      # linear ramp end
+#  apply_to: ["ERM"]        # which channels to apply (e.g., ["ERM"] or ["ERM","Forceps","Light tool"] or ["all"])
+
+
 metrics:
-  boundary_tol_px: 3        # Max pixel offset allowed between predicted and GT edges when computing Boundary-F1.
+#  boundary_tol_px: 4        # for 768 Max pixel offset allowed between predicted and GT edges when computing Boundary-F1.
+  boundary_tol_px: 3        # for 512 Max pixel offset allowed between predicted and GT edges when computing Boundary-F1.
   thresholds: [0.5, 0.5, 0.5]  # Per-class sigmoid cutoffs for binarizing masks [ERM, Forceps, Light tool].
-  fp_min_pixels: 50         # Ignore ERM/instrument blobs smaller than 50 px when counting false positives on absent frames.
+#  fp_min_pixels: 50         # for 512 Ignore ERM/instrument blobs smaller than 50 px when counting false positives on absent frames.
+  fp_min_pixels: 110         # for 768Ignore ERM/instrument blobs smaller than 50 px when counting false positives on absent frames.
 
 # Split by case (avoid leakage)
 splits:

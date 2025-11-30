@@ -529,9 +529,6 @@ Evaluate stats notes.
 •	(If enabled) Mean pixel share (GT | Pred)
         Average class prevalence in GT and predictions; helpful to spot bias/over-prediction.
 
-
-
-
 ```
 
 

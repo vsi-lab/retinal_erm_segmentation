@@ -253,8 +253,11 @@ class SegPairDataset(Dataset):
         }
 
 def build_augmentor_from_cfg(cfg: Dict, for_val: bool, target_sz: Tuple[int, int]) -> Optional[LightAugmentor]:
-    if (target_sz is None) or (target_sz[0] is None) or (target_sz[1] is None): raise ValueError("target_sz and target_sz[0] and target_sz[1] are required")
     tcfg = cfg["train"]
+    if not tcfg.get("augment")['enable']:
+        print("WARNING: augmentation not enabled")
+        return None
+    if (target_sz is None) or (target_sz[0] is None) or (target_sz[1] is None): raise ValueError("target_sz and target_sz[0] and target_sz[1] are required")
     acfg = tcfg.get("augment", {})
     if for_val:  # no aug for val/test; still need deterministic letterbox
         return LightAugmentor(target_sz,
