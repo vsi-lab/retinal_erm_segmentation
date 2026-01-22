@@ -223,7 +223,7 @@ python pipeline.py --config config.yaml --cmd dedup   --case case1
 python pipeline.py --config config.yaml --cmd previews --case case1
 
 
-# If prefer to crop color images prior to annotations. This may not produce best results.
+[//]: # (# If prefer to crop color images prior to annotations. This may not produce best results.)
 [//]: # (python pipeline.py --config config.yaml --cmd crop    --case case1)
 ```
 
@@ -273,8 +273,9 @@ cp -a {work_root}/{run_id}/case1/supervisely_export/masks_machine/*       {work_
 # This crops color images into frames_maskcrop/ and masks into masks_multiclass_crop/
 python pipeline.py --config config.yaml --cmd maskcrop [--case case1]
 
-# Create binary masks (foreground vs background)
-python pipeline.py --config config.yaml --cmd binmask [--case case1]
+[//]: # Not required
+[//]: # (#Create binary masks &#40;foreground vs background&#41;)
+[//]: # (python pipeline.py --config config.yaml --cmd binmask [--case case1])
 
 # resize images + masks
 python pipeline.py --config config.yaml --cmd resize [--case case1] 

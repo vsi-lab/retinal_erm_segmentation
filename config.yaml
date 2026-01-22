@@ -1,6 +1,7 @@
 # === Storage roots ===
 # Read-only location where source videos or previously prepared data live.
 #data_root: "/CHANGE/ME/retinal_segmentation_data"
+
 data_root: "/Users/saurav1/python/masters/arizona/2nd/fall/retinal_segmentation/work_dir"
 
 # Safe working area for this run (local disk by default).
@@ -99,6 +100,7 @@ tags:
   phase_tag_name: "surgery phase"
 
   # Canonical / allowed phase values (used for validation)
+  # SHOULD MATCH the SUpervisely TAGS
   valid_phase_values:
     - "dye injection"
     - "flap initiation"
@@ -162,6 +164,9 @@ train:
   binary_class_name: "ERM"      # which class to keep when use_binary_masks=true
 
   class_names: ["ERM", "Forceps", "Light tool"]        # canonical order used everywhere
+
+  # SHOULD MATCH to work_dir/obj_class_to_machine_color.json values
+  # ERM or alias membrane
   class_index_map:
     "ERM": 1
     "Light tool": 2
@@ -221,14 +226,6 @@ train:
   device: "mps"                # auto | cpu | cuda | mps
   eval_topk: false
 
-
-#boundary_loss:
-#  enabled: false
-#  lambda_max: 0.2          # final weight for the surface term
-#  sigma_px: 3.0            # boundary emphasis radius (≈3 px)
-#  warmup_start_epoch: 1    # linear ramp start
-#  warmup_end_epoch: 15      # linear ramp end
-#  apply_to: ["ERM"]        # which channels to apply (e.g., ["ERM"] or ["ERM","Forceps","Light tool"] or ["all"])
 
 
 metrics:
