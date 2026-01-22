@@ -1,12 +1,16 @@
 # === Storage roots ===
 # Read-only location where source videos or previously prepared data live.
 #data_root: "/CHANGE/ME/retinal_segmentation_data"
-data_root: "/Users/saurav1/python/masters/arizona/2nd/fall/retinal_segmentation/work_dir"
+# data_root: "/Users/saurav1/python/masters/arizona/2nd/fall/retinal_segmentation/work_dir"
+data_root: "/Users/deva/Desktop/college/retinal_segmentation/work_dir"
+
 
 # Safe working area for this run (local disk by default).
 #work_root: "/CHANGE/ME/work/retinal_segmentation_runs"
-work_root: "/Users/saurav1/python/masters/arizona/2nd/fall/retinal_segmentation/work_dir"
-run_id: "run1_2025-09-25"
+# work_root: "/Users/saurav1/python/masters/arizona/2nd/fall/retinal_segmentation/work_dir"
+work_root: "/Users/deva/Desktop/college/retinal_segmentation/work_dir"
+
+run_id: "run1_2026-20-01"
 
 # Optional final sync target (e.g., your Google Drive shared folder). Empty string disables sync.
 final_sync_root: ""
@@ -24,18 +28,18 @@ cases:
   - case_id: "case4"
     video_path: "{data_root}/raw_videos/3.mp4"
     fps: 1
-  - case_id: "case5"
-    video_path: "{data_root}/raw_videos/5.mp4"
-    fps: 1
-  - case_id: "case6"
-    video_path: "{data_root}/raw_videos/6.mp4"
-    fps: 1
-  - case_id: "case7"
-    video_path: "{data_root}/raw_videos/6.mp4"
-    fps: 1
-  - case_id: "case1"
-    video_path: "{data_root}/raw_videos/6.mp4"
-    fps: 1
+  # - case_id: "case5"
+  #   video_path: "{data_root}/raw_videos/5.mp4"
+  #   fps: 1
+  # - case_id: "case6"
+  #   video_path: "{data_root}/raw_videos/6.mp4"
+  #   fps: 1
+  # - case_id: "case7"
+  #   video_path: "{data_root}/raw_videos/6.mp4"
+  #   fps: 1
+  # - case_id: "case1"
+  #   video_path: "{data_root}/raw_videos/6.mp4"
+  #   fps: 1
   - case_id: "case2"
     video_path: "{data_root}/raw_videos/6.mp4"
     fps: 1
@@ -182,7 +186,7 @@ train:
     #    Loss: L = L_seg + λ·CE_phase, λ≈0.3.
 
   batch_size: 8
-  epochs: 80
+  epochs: 3
   early_stop_patience: 15
   early_stop_min_epochs: 15
   early_stop_enabled: false
@@ -239,11 +243,12 @@ metrics:
   fp_min_pixels: 110         # for 768Ignore ERM/instrument blobs smaller than 50 px when counting false positives on absent frames.
 
 # Split by case (avoid leakage)
-splits:
-  train: ["case1", "case2", "case3", "case4"]
-  val:   ["case5"]
-  test:  ["case6", "case7"]
+# splits:
+#   train: ["case1", "case2", "case3", "case4"]
+#   val:   ["case5"]
+#   test:  ["case6", "case7"]
 
-#  train: ["case1"]
-#  val:   ["case4", "case6"]
-#  test:  ["case2", "case3", "case5", "case7"]
+splits:
+  train: ["case2"]
+  val:   ["case3"]
+  test:  ["case4"]

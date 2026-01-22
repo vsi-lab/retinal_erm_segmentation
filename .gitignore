@@ -50,3 +50,8 @@ pip-wheel-metadata/
 # --- Jupyter / Colab --------------------------------------------------------
 .ipynb_checkpoints/
 *.ipynb_convert/
+
+
+
+# --- Removing data folders ---------------------------------------------------
+data/
