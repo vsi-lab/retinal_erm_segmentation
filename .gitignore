@@ -55,3 +55,4 @@ pip-wheel-metadata/
 
 # --- Removing data folders ---------------------------------------------------
 data/
+ImageSegmentation/

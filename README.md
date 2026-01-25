@@ -201,6 +201,13 @@ Options:
 - Or work directly on the **Supervisely web interface**
 ```
 
+### 0.5) Organize Input Data
+To organize your raw data (folders `ImageSegmentation` -> `work_dir` structure):
+```bash
+python tools/organize_dataset.py
+```
+
+
 ### 1) Configure paths – `config.yaml`
 - `data_root`  → shared data (e.g., Google Drive mount Or local copy)
 - `work_root`  → your local scratch area (safe for writes)
