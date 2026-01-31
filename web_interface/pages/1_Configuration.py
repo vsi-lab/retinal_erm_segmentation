@@ -77,8 +77,27 @@ with st.form("config_form"):
     current_val = splits.get("val", [])
     current_test = splits.get("test", [])
     
+    # 3. From filesystem (using CURRENTLY edited run_id/work_root)
+    fs_cases = []
+    # Resolve work_root if relative
+    wr = new_work_root
+    if not os.path.isabs(wr):
+        wr = os.path.abspath(wr)
+        
+    run_dir_path = os.path.join(wr, new_run_id)
+    if os.path.exists(run_dir_path):
+         fs_cases = [d for d in os.listdir(run_dir_path) if os.path.isdir(os.path.join(run_dir_path, d)) and d.startswith("case")]
+    
+    # DEBUG
+    st.warning(f"Debug: Checking path: {run_dir_path}")
+    st.warning(f"Debug: Exists: {os.path.exists(run_dir_path)}")
+    if os.path.exists(run_dir_path):
+        st.warning(f"Debug: Found items: {os.listdir(run_dir_path)}")
+    st.warning(f"Debug: fs_cases: {fs_cases}")
+
+
     # Combine and sort unique IDs
-    all_options = sorted(list(set(defined_cases + current_train + current_val + current_test)))
+    all_options = sorted(list(set(defined_cases + fs_cases + current_train + current_val + current_test)))
 
     sc1, sc2, sc3 = st.columns(3)
     
@@ -111,6 +130,6 @@ with st.form("config_form"):
         config["splits"]["val"] = val_cases
         config["splits"]["test"] = test_cases
         
-        save_config(config)
+        save_config(config, backup=False)
 
-st.info("Note: Saving will create a backup of the previous config file to ensure safety.")
+st.info("Note: Saving will overwrite the existing config file.")

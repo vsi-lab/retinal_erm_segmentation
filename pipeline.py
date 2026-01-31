@@ -66,18 +66,28 @@ def print_dry(cfg, msg):
         print(f"[DRY-RUN] {msg}")
 
 def list_cases(cfg, only: List[str] = None):
+    # If explicit list provided (e.g. from CLI), trust it and use it.
+    if only:
+        return only
+    # Otherwise fallback to config cases
     all_cases = [c["case_id"] for c in cfg["cases"]]
-    return [c for c in all_cases if (only is None or c in only)]
+    return all_cases
 
 def step_paths(cfg, case_id):
     base = case_dir(cfg, case_id)
+    
+    # Handle naming inconsistency verify singular vs plural
+    masks_mc = os.path.join(base, "masks_multiclass")
+    if not os.path.isdir(masks_mc) and os.path.isdir(os.path.join(base, "mask_multiclass")):
+        masks_mc = os.path.join(base, "mask_multiclass")
+
     return {
         "base": base,
         "frames_raw": os.path.join(base, "frames_raw"),
         "frames_dedup": os.path.join(base, "frames_dedup"),
         "frames_cropped": os.path.join(base, "frames_cropped"),
         "frames_maskcrop": os.path.join(base, "frames_maskcrop"),
-        "masks_multiclass": os.path.join(base, "masks_multiclass"),
+        "masks_multiclass": masks_mc,
         "masks_multiclass_crop": os.path.join(base, "masks_multiclass_crop"),
         "masks_binary": os.path.join(base, "masks_binary"),
         "supervisely_export": os.path.join(base, "supervisely_export"),
@@ -108,12 +118,11 @@ def run_extract(cfg, cases_sel):
             )
 
 def run_dedup(cfg, cases_sel):
-    for c in cfg["cases"]:
-        if c["case_id"] not in cases_sel: continue
-        paths = step_paths(cfg, c["case_id"])
+    for case_id in cases_sel:
+        paths = step_paths(cfg, case_id)
         ensure_dir(paths["frames_dedup"])
         guard_overwrite(cfg, paths["frames_dedup"])
-        print(f">> [dedup] {c['case_id']} {paths['frames_raw']} -> {paths['frames_dedup']}")
+        print(f">> [dedup] {case_id} {paths['frames_raw']} -> {paths['frames_dedup']}")
         if not cfg.get("dry_run", False):
             step_dedup(
                 in_dir=paths["frames_raw"],
@@ -140,12 +149,11 @@ def run_tags(cfg, cases_sel=None):
     step_tags_csv(run_root, cfg)
 
 def run_crop(cfg, cases_sel):
-    for c in cfg["cases"]:
-        if c["case_id"] not in cases_sel: continue
-        paths = step_paths(cfg, c["case_id"])
+    for case_id in cases_sel:
+        paths = step_paths(cfg, case_id)
         ensure_dir(paths["frames_cropped"])
         guard_overwrite(cfg, paths["frames_cropped"])
-        print(f">> [crop] {c['case_id']} {paths['frames_dedup']} -> {paths['frames_cropped']}")
+        print(f">> [crop] {case_id} {paths['frames_dedup']} -> {paths['frames_cropped']}")
         if not cfg.get("dry_run", False):
             step_crop(
                 in_dir=paths["frames_dedup"],
@@ -160,14 +168,13 @@ def run_crop(cfg, cases_sel):
             )
 
 def run_maskcrop(cfg, cases_sel):
-    for c in cfg["cases"]:
-        if c["case_id"] not in cases_sel: continue
-        p = step_paths(cfg, c["case_id"])
+    for case_id in cases_sel:
+        p = step_paths(cfg, case_id)
 
         in_masks = p["masks_multiclass"]    # Supervisely masks live here
 
         os.makedirs(p["metadata"], exist_ok=True)
-        print(f">> [maskcrop] {c['case_id']} using {in_masks}")
+        print(f">> [maskcrop] {case_id} using {in_masks}")
         if not cfg.get("dry_run", False):
             step_maskcrop(
                 in_color_dir=p["frames_dedup"],  # or frames_cropped
@@ -186,16 +193,15 @@ def run_maskcrop(cfg, cases_sel):
 
 
 def run_bin(cfg, cases_sel):
-    for c in cfg["cases"]:
-        if c["case_id"] not in cases_sel: continue
-        paths = step_paths(cfg, c["case_id"])
+    for case_id in cases_sel:
+        paths = step_paths(cfg, case_id)
         ensure_dir(paths["masks_binary"])
         guard_overwrite(cfg, paths["masks_binary"])
         if cfg.get("crop_using_masks", False):
             multiclass_dir = paths['masks_multiclass_crop']
         else:
             multiclass_dir = paths['masks_multiclass']
-        print(f">> [binmask] {c['case_id']} {multiclass_dir} -> {paths['masks_binary']}")
+        print(f">> [binmask] {case_id} {multiclass_dir} -> {paths['masks_binary']}")
         if not cfg.get("dry_run", False):
             step_bin(
                 in_dir=multiclass_dir,
@@ -230,19 +236,15 @@ def run_previews(cfg, cases_sel):
     if not cfg.get("previews").get("enabled", "False"):
         print(">> [previews] skipping previews")
         return
-    for c in cfg["cases"]:
-        if c["case_id"] not in cases_sel:
-            continue
-        case_root = step_paths(cfg, c["case_id"])["base"]
-        print(f">> [previews] {c['case_id']} -> annotator_previews/")
+    for case_id in cases_sel:
+        case_root = step_paths(cfg, case_id)["base"]
+        print(f">> [previews] {case_id} -> annotator_previews/")
         if not cfg.get("dry_run", False):
             previews_run(case_root, cfg)
 
 def run_resize(cfg, cases_sel):
-    for c in cfg["cases"]:
-        if c["case_id"] not in cases_sel:
-            continue
-        p = step_paths(cfg, c["case_id"])
+    for case_id in cases_sel:
+        p = step_paths(cfg, case_id)
         # choose source: after maskcrop so pairs align
         src_img = p.get("frames_maskcrop", os.path.join(p["base"], "frames_maskcrop"))
         src_mask = p.get("masks_multiclass_crop", os.path.join(p["base"], "masks_multiclass_crop"))
@@ -251,7 +253,7 @@ def run_resize(cfg, cases_sel):
         out_msk = p["masks_resized"]
         os.makedirs(p["metadata"], exist_ok=True)
 
-        print(f">> [resize] {c['case_id']} {src_img} -> {out_img}  (masks -> {out_msk})")
+        print(f">> [resize] {case_id} {src_img} -> {out_img}  (masks -> {out_msk})")
         if not cfg.get("dry_run", False):
             step_resize(
                 in_color_dir=src_img,
@@ -295,6 +297,7 @@ def main():
     ap.add_argument("--data_root", default=None)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--ckpt", default=None)
+    ap.add_argument("--split", default="test", help="Split to evaluate on (train/val/test)")
     ap.add_argument("--dry_run", action="store_true")
     args = ap.parse_args()
 
@@ -337,7 +340,7 @@ def main():
     if args.cmd == "train":
         run_train(cfg, cases_sel)
     if args.cmd == "eval":
-        run_eval(cfg, cases_sel, split="test", chk_pt=args.ckpt)
+        run_eval(cfg, cases_sel, split=args.split, chk_pt=args.ckpt)
 
 if __name__ == "__main__":
     main()

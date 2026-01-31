@@ -15,13 +15,54 @@ def load_config():
     return {}
 
 config = load_config()
-all_cases = [c['case_id'] for c in config.get('cases', [])]
+# all_cases will be defined after run selection
+
 
 # --- Sidebar: Command Selection ---
+st.sidebar.header("Global Settings")
+
+# 1. Locate Work Root
+work_root = config.get("work_root", "work_dir")
+if not os.path.isabs(work_root):
+    work_root = os.path.abspath(work_root)
+
+# 2. Dynamic Run Selection
+runs = []
+if os.path.exists(work_root):
+    runs = sorted([d for d in os.listdir(work_root) if os.path.isdir(os.path.join(work_root, d)) and d.startswith("run")], reverse=True)
+
+default_run_index = 0
+config_run_id = config.get("run_id", "")
+if config_run_id and config_run_id in runs:
+    default_run_index = runs.index(config_run_id)
+
+selected_run_id = st.sidebar.selectbox("Select Run ID", runs, index=default_run_index) if runs else st.sidebar.text_input("Run ID", config_run_id)
+
+st.sidebar.divider()
+
+# 3. Dynamic Case Selection
+# Get cases from config
+config_cases = [c['case_id'] for c in config.get('cases', [])]
+# Get cases from file system for the selected run
+fs_cases = []
+run_path = os.path.join(work_root, selected_run_id)
+if os.path.exists(run_path):
+    fs_cases = [d for d in os.listdir(run_path) if os.path.isdir(os.path.join(run_path, d)) and d.startswith("case")]
+
+# Merge and Sort
+# Merge and Sort
+all_cases = sorted(list(set(config_cases + fs_cases)))
+
 st.sidebar.header("Pipeline Step")
 mode = st.sidebar.radio(
     "Select Mode",
-    ["0. Setup (Organize)", "1. Data Prep", "2. Annotator Previews", "3. Preprocessing", "4. Training", "5. Evaluation"]
+    [
+        "0. Project Organization",
+        "1. Setup & Ingestion", 
+        "2. Preprocessing", 
+        "3. Training & Evaluation", 
+        "4. Other Utilities"
+    ]
 )
 
 # --- Main Content ---
@@ -32,12 +73,13 @@ cmd_to_run = []
 extra_args = []
 python_executable = sys.executable
 
-if mode == "0. Setup (Organize)":
+if mode == "0. Project Organization":
     st.markdown("Run `tools/organize_dataset.py` to structure raw data.")
     if st.button("Run Organization Script", type="primary"):
         cmd_to_run = [python_executable, "tools/organize_dataset.py"]
 
-elif mode == "1. Data Prep":
+elif mode == "1. Setup & Ingestion":
+    # extract, dedup
     step = st.selectbox("Step", ["extract", "dedup"])
     
     target_case = st.multiselect("Select Case(s)", all_cases, default=[all_cases[0]] if all_cases else [])
@@ -46,60 +88,70 @@ elif mode == "1. Data Prep":
         if not target_case:
             st.error("Please select at least one case.")
         else:
-            # We run one command per case or loop? 
-            # pipeline.py accepts --case single arg. So we loop.
             st.warning("Running batch command sequentially...")
             for case in target_case:
-                 cmd_to_run.append([python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", step, "--case", case])
+                 cmd_to_run.append([python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", step, "--case", case, "--run_id", selected_run_id])
 
-elif mode == "2. Annotator Previews":
-    # python pipeline.py --config config.yaml --cmd previews --case case1
+elif mode == "2. Preprocessing":
+    # maskcrop, resize, binmask
+    action = st.selectbox("Action", ["maskcrop", "resize", "binmask"])
+    
+    # All these take case arguments
+    target_case = st.multiselect("Select Case(s)", all_cases, default=[all_cases[0]] if all_cases else [])
+
+    if st.button(f"Run {action}", type="primary"):
+         if not target_case:
+            st.error("Please select at least one case.")
+         else:
+            for case in target_case:
+                cmd_to_run.append([python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", action, "--case", case, "--run_id", selected_run_id])
+
+elif mode == "3. Training & Evaluation":
+    # split, train, eval
+    sub_mode = st.radio("Action", ["Generate Splits", "Train Model", "Evaluate"])
+    
+    if sub_mode == "Generate Splits":
+        st.write("Creates train.txt, val.txt, test.txt based on config.")
+        if st.button("Run Split", type="primary"):
+            cmd_to_run = [[python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", "split", "--run_id", selected_run_id]]
+
+    elif sub_mode == "Train Model":
+        st.write("Starts the training loop.")
+        if st.button("Start Training", type="primary"):
+            cmd_to_run = [[python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", "train", "--run_id", selected_run_id]]
+
+    elif sub_mode == "Evaluate":
+        st.write("Evaluate a checkpoint on the Test split.")
+        
+        # Dynamic Split Selection
+        splits_dir = os.path.join(work_root, selected_run_id, "splits")
+        available_splits = []
+        if os.path.isdir(splits_dir):
+            available_splits = [f.replace(".txt", "") for f in os.listdir(splits_dir) if f.endswith(".txt")]
+        
+        if not available_splits:
+            available_splits = ["train", "val", "test"]
+            
+        selected_split = st.selectbox("Select Split", available_splits, index=available_splits.index("test") if "test" in available_splits else 0)
+
+        ckpt_path = st.text_input("Checkpoint Path (relative to project root)", f"work_dir/{selected_run_id}/training/deeplabv3p/ckpts/best.pt")
+        
+        if st.button("Run Evaluation", type="primary"):
+            cmd_to_run = [[python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", "eval", "--ckpt", ckpt_path, "--run_id", selected_run_id, "--split", selected_split]]
+
+elif mode == "4. Other Utilities":
+    # preview_augs, previews
+    action = st.selectbox("Utility", ["preview_augs", "previews"])
+    
     target_case = st.multiselect("Select Case(s)", all_cases, default=[all_cases[0]] if all_cases else [])
     
-    if st.button("Generate Previews", type="primary"):
+    if st.button(f"Run {action}", type="primary"):
         if not target_case:
             st.error("Please select at least one case.")
         else:
              for case in target_case:
-                 cmd_to_run.append([python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", "previews", "--case", case])
+                 cmd_to_run.append([python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", action, "--case", case, "--run_id", selected_run_id])
 
-elif mode == "3. Preprocessing":
-    # maskcrop, binmask, resize, tags, split, stats
-    action = st.selectbox("Action", ["maskcrop", "binmask", "resize", "tags", "split", "stats", "preview_augs"])
-    
-    needs_case = action in ["maskcrop", "binmask", "resize", "preview_augs"]
-    
-    if needs_case:
-         target_case = st.multiselect("Select Case(s)", all_cases, default=[all_cases[0]] if all_cases else [])
-    else:
-         target_case = []
-         st.write("This command runs globally or generates global metadata.")
-
-    if st.button(f"Run {action}", type="primary"):
-        if needs_case:
-             if not target_case:
-                st.error("Please select at least one case.")
-             else:
-                for case in target_case:
-                    cmd_to_run.append([python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", action, "--case", case])
-        else:
-            cmd_to_run = [[python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", action]]
-
-elif mode == "4. Training":
-    # python pipeline.py --config config.yaml --cmd train
-    st.write("This initiates the training loop using settings from Config.")
-    if st.button("Start Training", type="primary"):
-        cmd_to_run = [[python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", "train"]]
-
-elif mode == "5. Evaluation":
-    # python pipeline.py --config config.yaml --cmd eval --ckpt ...
-    st.write("Evaluate a checkpoint on the Test split.")
-    
-    # Try to find checkpoints
-    ckpt_path = st.text_input("Checkpoint Path (relative to project root)", "work_dir/run1_.../training/.../best.pt")
-    
-    if st.button("Run Evaluation", type="primary"):
-        cmd_to_run = [[python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", "eval", "--ckpt", ckpt_path]]
 
 # --- Execution ---
 

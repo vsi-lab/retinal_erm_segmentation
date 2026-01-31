@@ -34,31 +34,64 @@ if not runs:
 selected_run = st.sidebar.selectbox("Select Run", runs)
 run_path = os.path.join(work_root, selected_run)
 
-# 3. Select Case
-cases = sorted([d for d in os.listdir(run_path) if os.path.isdir(os.path.join(run_path, d)) and d.startswith("case")])
-if not cases:
-    st.warning(f"No cases found in `{selected_run}`.")
-    st.stop()
+# 3. Source Selection
+source_mode = st.sidebar.radio("View Mode", ["Case Data", "Evaluation Results"])
 
-selected_case = st.sidebar.selectbox("Select Case", cases)
-case_path = os.path.join(run_path, selected_case)
+folder_path = None
 
-# 4. Select Folder (Category)
-# Filter for folders that likely contain images
-subdirs = [d for d in os.listdir(case_path) if os.path.isdir(os.path.join(case_path, d))]
-image_folders = []
-for d in subdirs:
-    # Check if empty? or checking specific names?
-    # Let's list all folders but highlight likely image folders
-    image_folders.append(d)
+if source_mode == "Case Data":
+    # 3a. Select Case
+    cases = sorted([d for d in os.listdir(run_path) if os.path.isdir(os.path.join(run_path, d)) and d.startswith("case")])
+    if not cases:
+        st.warning(f"No cases found in `{selected_run}`.")
+        st.stop()
 
-image_folders = sorted(image_folders)
-default_idx = 0
-if "frames_raw" in image_folders:
-    default_idx = image_folders.index("frames_raw")
+    selected_case = st.sidebar.selectbox("Select Case", cases)
+    case_path = os.path.join(run_path, selected_case)
 
-selected_folder = st.sidebar.selectbox("Select Folder", image_folders, index=default_idx)
-folder_path = os.path.join(case_path, selected_folder)
+    # 3b. Select Folder (Category)
+    subdirs = [d for d in os.listdir(case_path) if os.path.isdir(os.path.join(case_path, d))]
+    # Filter/Sort?
+    image_folders = sorted(subdirs)
+    
+    default_idx = 0
+    if "frames_raw" in image_folders:
+        default_idx = image_folders.index("frames_raw")
+    elif image_folders:
+        default_idx = 0
+    else:
+        st.warning(f"No subfolders found in {selected_case}")
+        st.stop()
+
+    selected_folder = st.sidebar.selectbox("Select Folder", image_folders, index=default_idx)
+    folder_path = os.path.join(case_path, selected_folder)
+
+else: # Evaluation Results
+    # Look for work_dir/{run_id}/eval
+    eval_root = os.path.join(run_path, "eval")
+    if not os.path.isdir(eval_root):
+        st.warning(f"No 'eval' folder found in `{selected_run}`.")
+        st.stop()
+        
+    # Models often are subfolders here, e.g. eval/deeplabv3p/qual
+    models = [d for d in os.listdir(eval_root) if os.path.isdir(os.path.join(eval_root, d))]
+    
+    if not models:
+        st.warning("No model evaluation folders found.")
+        st.stop()
+        
+    selected_model = st.sidebar.selectbox("Select Model", sorted(models))
+    model_path = os.path.join(eval_root, selected_model)
+    
+    # Check for 'qual' subfolder which usually holds images
+    qual_path = os.path.join(model_path, "qual")
+    if os.path.isdir(qual_path):
+        folder_path = qual_path
+        st.caption(f"Showing qualitative results from `{selected_model}/qual`")
+    else:
+        # Fallback to model root
+        folder_path = model_path
+        st.caption(f"Showing results from `{selected_model}` root")
 
 # 5. Load Images
 image_extensions = ['*.jpg', '*.jpeg', '*.png', '*.bmp']
@@ -68,14 +101,14 @@ for ext in image_extensions:
 
 files = sorted(files)
 
-if not files:
-    st.info(f"No images found in `{selected_folder}`.")
+if not files or not folder_path:
+    st.info(f"No images found in selected location.")
     # Maybe it's a metadata folder or something else? show file list?
     st.write("Files present:")
     all_files = os.listdir(folder_path)
     st.write(all_files)
 else:
-    st.write(f"Found **{len(files)}** images in `{selected_folder}`")
+    st.write(f"Found **{len(files)}** images in `{os.path.basename(folder_path)}`")
     
     # Pagination
     page_size = st.sidebar.slider("Images per page", 5, 100, 20)
