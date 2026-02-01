@@ -117,8 +117,17 @@ elif mode == "3. Training & Evaluation":
 
     elif sub_mode == "Train Model":
         st.write("Starts the training loop.")
+        
+        # Optional Model Selection
+        model_opts = ["Use Config Default", "deeplabv3p", "unetpp", "unet", "fpn", "linknet", "manet", "pspnet", "segformer_b0", "segformer_b2"]
+        selected_model = st.selectbox("Model Architecture (Optional)", model_opts)
+        
         if st.button("Start Training", type="primary"):
-            cmd_to_run = [[python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", "train", "--run_id", selected_run_id]]
+            base_cmd = [python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", "train", "--run_id", selected_run_id]
+            if selected_model != "Use Config Default":
+                base_cmd.extend(["--model", selected_model])
+            
+            cmd_to_run = [base_cmd]
 
     elif sub_mode == "Evaluate":
         st.write("Evaluate a checkpoint on the Test split.")

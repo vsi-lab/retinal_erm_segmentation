@@ -71,7 +71,7 @@ class MultiTaskSegWithPhase(torch.nn.Module):
 def _build_model_from_cfg(cfg: Dict, out_channels: int):
     t = cfg["train"]
     model_name = t.get("model","unetpp").lower()
-    if model_name in ("unetpp","deeplabv3p"):
+    if model_name in ("unetpp", "deeplabv3p", "unet", "fpn", "linknet", "manet", "pspnet"):
         model = _build_smp_model(model_name, t.get("encoder_name","resnet34"), t.get("encoder_weights","imagenet"), out_channels)
 
         # Check if model loads pretrained weights
@@ -116,4 +116,24 @@ def _build_smp_model(model_name: str, encoder_name: str, encoder_weights: Option
         return smp.DeepLabV3Plus(encoder_name=encoder_name,
                                  encoder_weights=encoder_weights,
                                  in_channels=3, classes=out_channels, activation=None)
+    if model_name == "unet":
+        return smp.Unet(encoder_name=encoder_name,
+                        encoder_weights=encoder_weights,
+                        in_channels=3, classes=out_channels, activation=None)
+    if model_name == "fpn":
+        return smp.FPN(encoder_name=encoder_name,
+                       encoder_weights=encoder_weights,
+                       in_channels=3, classes=out_channels, activation=None)
+    if model_name == "linknet":
+        return smp.Linknet(encoder_name=encoder_name,
+                           encoder_weights=encoder_weights,
+                           in_channels=3, classes=out_channels, activation=None)
+    if model_name == "manet":
+        return smp.MAnet(encoder_name=encoder_name,
+                         encoder_weights=encoder_weights,
+                         in_channels=3, classes=out_channels, activation=None)
+    if model_name == "pspnet":
+        return smp.PSPNet(encoder_name=encoder_name,
+                          encoder_weights=encoder_weights,
+                          in_channels=3, classes=out_channels, activation=None)
     raise ValueError(f"Unsupported SMP model: {model_name}")

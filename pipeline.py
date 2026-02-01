@@ -298,6 +298,7 @@ def main():
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--ckpt", default=None)
     ap.add_argument("--split", default="test", help="Split to evaluate on (train/val/test)")
+    ap.add_argument("--model", default=None, help="Override model architecture (e.g., unetpp, deeplabv3p, linknet, manet, pspnet, segformer_b0)")
     ap.add_argument("--dry_run", action="store_true")
     args = ap.parse_args()
 
@@ -305,6 +306,7 @@ def main():
     if args.work_root: cfg["work_root"] = args.work_root
     if args.data_root: cfg["data_root"] = args.data_root
     if args.run_id:    cfg["run_id"]    = args.run_id
+    if args.model:     cfg["train"]["model"] = args.model
     if args.force:     cfg["allow_overwrite"] = True
     if args.dry_run:   cfg["dry_run"] = True
     cfg = resolve_placeholders(cfg)
