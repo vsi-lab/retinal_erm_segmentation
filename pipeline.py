@@ -298,7 +298,7 @@ def main():
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--ckpt", default=None)
     ap.add_argument("--split", default="test", help="Split to evaluate on (train/val/test)")
-    ap.add_argument("--model", default=None, help="Override model architecture (e.g., unetpp, deeplabv3p, linknet, manet, pspnet, segformer_b0)")
+    ap.add_argument("--model", default=None, help="Override model architecture (e.g., pan, segformer_b3, unetpp, deeplabv3p...)")
     ap.add_argument("--dry_run", action="store_true")
     args = ap.parse_args()
 

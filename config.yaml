@@ -135,7 +135,7 @@ train:
   - peeling progression
   - completion
   phase_csv_path: '{work_root}/{run_id}/metadata/all_tags.csv'
-  model: deeplabv3p
+  model: transunet
   encoder_name: resnet101
   encoder_weights: imagenet
   phase_head:
@@ -143,7 +143,7 @@ train:
     lambda: 0
     enc_feats_hint: 512
   batch_size: 8
-  epochs: 80
+  epochs: 50
   early_stop_patience: 15
   early_stop_min_epochs: 15
   early_stop_enabled: false

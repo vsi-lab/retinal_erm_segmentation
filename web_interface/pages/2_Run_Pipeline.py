@@ -119,7 +119,7 @@ elif mode == "3. Training & Evaluation":
         st.write("Starts the training loop.")
         
         # Optional Model Selection
-        model_opts = ["Use Config Default", "deeplabv3p", "unetpp", "unet", "fpn", "linknet", "manet", "pspnet", "segformer_b0", "segformer_b2"]
+        model_opts = ["Use Config Default", "deeplabv3p", "unetpp", "unet", "fpn", "linknet", "manet", "pspnet", "pan", "segformer_b0", "segformer_b1", "segformer_b2", "segformer_b3", "segformer_b4", "segformer_b5"]
         selected_model = st.selectbox("Model Architecture (Optional)", model_opts)
         
         if st.button("Start Training", type="primary"):
@@ -143,10 +143,23 @@ elif mode == "3. Training & Evaluation":
             
         selected_split = st.selectbox("Select Split", available_splits, index=available_splits.index("test") if "test" in available_splits else 0)
 
-        ckpt_path = st.text_input("Checkpoint Path (relative to project root)", f"work_dir/{selected_run_id}/training/deeplabv3p/ckpts/best.pt")
+        # Optional Model Selection for correct architecture loading
+        model_opts = ["Use Config Default", "deeplabv3p", "unetpp", "unet", "fpn", "linknet", "manet", "pspnet", "pan", "segformer_b0", "segformer_b1", "segformer_b2", "segformer_b3", "segformer_b4", "segformer_b5"]
+        selected_model = st.selectbox("Model Architecture", model_opts)
+        
+        # Determine default checkpont path
+        model_name_for_path = "deeplabv3p" # Default in config
+        if selected_model != "Use Config Default":
+            model_name_for_path = selected_model
+            
+        default_ckpt = f"work_dir/{selected_run_id}/training/{model_name_for_path}/ckpts/best.pt"
+        ckpt_path = st.text_input("Checkpoint Path (relative to project root)", default_ckpt)
         
         if st.button("Run Evaluation", type="primary"):
-            cmd_to_run = [[python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", "eval", "--ckpt", ckpt_path, "--run_id", selected_run_id, "--split", selected_split]]
+            cmd = [python_executable, "pipeline.py", "--config", "config.yaml", "--cmd", "eval", "--ckpt", ckpt_path, "--run_id", selected_run_id, "--split", selected_split]
+            if selected_model != "Use Config Default":
+                cmd.extend(["--model", selected_model])
+            cmd_to_run = [cmd]
 
 elif mode == "4. Other Utilities":
     # preview_augs, previews

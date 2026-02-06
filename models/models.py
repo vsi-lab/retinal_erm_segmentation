@@ -13,7 +13,11 @@ class SegFormerWrap(torch.nn.Module):
         if SegformerForSemanticSegmentation is None:
             raise RuntimeError("transformers not installed for SegFormer.")
         id_map = {"segformer_b0":"nvidia/segformer-b0-finetuned-ade-512-512",
-                  "segformer_b2":"nvidia/segformer-b2-finetuned-ade-512-512"}
+                  "segformer_b1":"nvidia/segformer-b1-finetuned-ade-512-512",
+                  "segformer_b2":"nvidia/segformer-b2-finetuned-ade-512-512",
+                  "segformer_b3":"nvidia/segformer-b3-finetuned-ade-512-512",
+                  "segformer_b4":"nvidia/segformer-b4-finetuned-ade-512-512",
+                  "segformer_b5":"nvidia/segformer-b5-finetuned-ade-512-512"}
         self.model = SegformerForSemanticSegmentation.from_pretrained(
             id_map[variant], num_labels=num_labels, ignore_mismatched_sizes=True
         )
@@ -71,7 +75,7 @@ class MultiTaskSegWithPhase(torch.nn.Module):
 def _build_model_from_cfg(cfg: Dict, out_channels: int):
     t = cfg["train"]
     model_name = t.get("model","unetpp").lower()
-    if model_name in ("unetpp", "deeplabv3p", "unet", "fpn", "linknet", "manet", "pspnet"):
+    if model_name in ("unetpp", "deeplabv3p", "unet", "fpn", "linknet", "manet", "pspnet", "pan"):
         model = _build_smp_model(model_name, t.get("encoder_name","resnet34"), t.get("encoder_weights","imagenet"), out_channels)
 
         # Check if model loads pretrained weights
@@ -83,7 +87,7 @@ def _build_model_from_cfg(cfg: Dict, out_channels: int):
                                           enc_feats_hint=int(t.get("phase_head",{}).get("enc_feats_hint",512)))
             print("Using Multi task Phase Head extn.....")
         return model
-    if model_name in ("segformer_b0","segformer_b2"):
+    if model_name.startswith("segformer_b"):
         model = SegFormerWrap(model_name, num_labels=out_channels)
         # phase head not supported here in this drop-in (keep SMP path for Track C)
         return model
@@ -134,6 +138,10 @@ def _build_smp_model(model_name: str, encoder_name: str, encoder_weights: Option
                          in_channels=3, classes=out_channels, activation=None)
     if model_name == "pspnet":
         return smp.PSPNet(encoder_name=encoder_name,
+                          encoder_weights=encoder_weights,
+                          in_channels=3, classes=out_channels, activation=None)
+    if model_name == "pan":
+        return smp.PAN(encoder_name=encoder_name,
                           encoder_weights=encoder_weights,
                           in_channels=3, classes=out_channels, activation=None)
     raise ValueError(f"Unsupported SMP model: {model_name}")
