@@ -1,6 +1,6 @@
 # Tests
 
-This folder contains lightweight tests for the **retinal_segmentation** repo.  
+This folder contains lightweight tests for the **retinal_erm_segmentation** repo.  
 They aim to catch path/contract regressions in the preprocessing pipeline without requiring the full dataset.
 
 ## How to run locally

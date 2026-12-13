@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-pick_challenging_frames.py — auto-pick and export challenging ERM frames.
-See the top-of-file docstring in the prior message for usage details.
+Pick the k hardest ERM frames of a split for review: faint membrane edges, membrane
+overlapping an instrument, blue-dye regions, and very small membranes. Frames are
+exported with prediction overlays.
 
-
-python pick_challenging_frames.py --config config.yaml  --split train --k 5 --out ./work_dir/ERM_challenges_test
-
+    python -m tools.pick_challenging_frames --config config.yaml --split val --k 5 \
+        --out work_dir/ERM_challenges_val [--zip]
 """
 
 import os, sys, csv, json, time, zipfile, argparse, shutil, yaml, numpy as np, torch

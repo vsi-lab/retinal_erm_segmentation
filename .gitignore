@@ -3,6 +3,8 @@
 # Local working directory where pipeline outputs are stored
 work_root/
 work_dir/
+# Source surgical videos (data_root); never committed
+data/
 
 # Virtual environments
 vret/

@@ -1,15 +1,12 @@
 # === Storage roots ===
 # Read-only location where source videos or previously prepared data live.
-#data_root: "/CHANGE/ME/retinal_segmentation_data"
-
-data_root: "/Users/saurav1/python/masters/arizona/2nd/fall/retinal_segmentation/work_dir"
+data_root: "data"            # holds raw_videos/; relative to where you run, or an absolute path
 
 # Safe working area for this run (local disk by default).
-#work_root: "/CHANGE/ME/work/retinal_segmentation_runs"
-work_root: "/Users/saurav1/python/masters/arizona/2nd/fall/retinal_segmentation/work_dir"
+work_root: "work_dir"
 run_id: "run1_2025-09-25"
 
-# Optional final sync target (e.g., your Google Drive shared folder). Empty string disables sync.
+# Optional final sync target (e.g., a shared drive folder). Empty string disables sync.
 final_sync_root: ""
 
 # Safety and reproducibility
@@ -223,7 +220,7 @@ train:
   debug_shapes: False
 
   # === device ===
-  device: "mps"                # auto | cpu | cuda | mps
+  device: "auto"               # auto | cpu | cuda | mps
   eval_topk: false
 
 
