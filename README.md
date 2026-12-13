@@ -214,7 +214,28 @@ network access.
 
 ---
 
-## License and acknowledgements
+## Citation
 
-This code is for academic research by the Vision Systems and Intelligence Lab,
-University of Arizona. Annotation uses Supervisely; frame extraction uses ffmpeg.
+This work was presented at ARVO 2026:
+
+> A. M. Thompson, S. Verma, P. Sorge, F. Murati, A. Sears, I. Kozak, and E. Lee,
+> *Establishing a Pilot Benchmark for Epiretinal Membrane and Instrument Segmentation in
+> Intraoperative Retinal Surgery Video*, ARVO Annual Meeting, 2026 (abstract).
+
+```bibtex
+@inproceedings{thompson2026erm,
+  title     = {Establishing a Pilot Benchmark for Epiretinal Membrane and Instrument
+               Segmentation in Intraoperative Retinal Surgery Video},
+  author    = {Thompson, Alexander M. and Verma, Saurav and Sorge, Parker and
+               Murati, Felipe and Sears, Avery and Kozak, Igor and Lee, Eungjoo},
+  booktitle = {ARVO Annual Meeting},
+  year      = {2026},
+  note      = {Abstract}
+}
+```
+
+---
+
+## License
+
+[MIT](LICENSE). Annotation uses Supervisely; frame extraction uses ffmpeg.
